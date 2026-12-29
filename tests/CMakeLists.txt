@@ -29,4 +29,6 @@ else()
   endif()
 endif()
 
+mojo8_copy_runtime_dll(test_mojo8)
+
 add_test(NAME mojo8_core_tests COMMAND test_mojo8)

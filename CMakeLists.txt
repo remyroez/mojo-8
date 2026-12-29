@@ -7,8 +7,24 @@ project(
   LANGUAGES C
 )
 
+include(CMakeDependentOption)
+
 option(MOJO8_BUILD_SHARED "Build mojo8 as a shared library" OFF)
 option(MOJO8_BUILD_EXAMPLES "Build sample host applications (SDL3 and libretro)" ${PROJECT_IS_TOP_LEVEL})
+cmake_dependent_option(
+  MOJO8_BUILD_SDL3_SANDBOX
+  "Build the SDL3 sandbox example"
+  ON
+  "MOJO8_BUILD_EXAMPLES"
+  OFF
+)
+cmake_dependent_option(
+  MOJO8_BUILD_LIBRETRO_SANDBOX
+  "Build the libretro core sandbox example"
+  ON
+  "MOJO8_BUILD_EXAMPLES;NOT EMSCRIPTEN"
+  OFF
+)
 option(MOJO8_BUILD_TESTS "Build mojo8 unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(MOJO8_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
@@ -79,16 +95,30 @@ else()
   endif()
 endif()
 
+# Windows finds DLLs next to the executable, not through an RPATH, so hosts and tests of a shared
+# mojo8 need their own copy of it.
+function(mojo8_copy_runtime_dll target)
+  if(WIN32 AND MOJO8_BUILD_SHARED)
+    add_custom_command(
+      TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:mojo8> $<TARGET_FILE_DIR:${target}>
+      VERBATIM
+    )
+  endif()
+endfunction()
+
 if(MOJO8_BUILD_TESTS)
   include(CTest)
   add_subdirectory(tests)
 endif()
 
-if(MOJO8_BUILD_EXAMPLES)
+# The samples are C++; the core and its tests never need a C++ compiler.
+if(MOJO8_BUILD_SDL3_SANDBOX OR MOJO8_BUILD_LIBRETRO_SANDBOX)
   enable_language(CXX)
+endif()
+if(MOJO8_BUILD_SDL3_SANDBOX)
   add_subdirectory(examples/sdl3_sandbox)
-  # A libretro core is a native shared library, so the web build leaves it out.
-  if(NOT EMSCRIPTEN)
-    add_subdirectory(examples/libretro_sandbox)
-  endif()
+endif()
+if(MOJO8_BUILD_LIBRETRO_SANDBOX)
+  add_subdirectory(examples/libretro_sandbox)
 endif()

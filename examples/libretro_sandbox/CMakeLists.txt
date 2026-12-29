@@ -41,6 +41,9 @@ else()
   endif()
 endif()
 
+# Keep a fresh copy of shared mojo8 next to the core (and the co-located test executable) on Windows.
+mojo8_copy_runtime_dll(mojo8_sandbox_libretro)
+
 if(MOJO8_BUILD_TESTS)
   # The test acts as a frontend and loads the built core through its public ABI.
   add_library(mojo8_libretro_sandbox ALIAS mojo8_sandbox_libretro)

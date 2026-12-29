@@ -1,0 +1,225 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The pure C11 core and its tests, without a C++ compiler, SDL3, or libretro.
+  core-c11:
+    name: core-c11 (${{ matrix.os }}, ${{ matrix.compiler }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            compiler: gcc
+          - os: ubuntu-latest
+            compiler: clang
+          - os: macos-latest
+            compiler: clang
+          - os: windows-latest
+            compiler: msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Audit the core for floating point
+        if: matrix.os == 'ubuntu-latest' && matrix.compiler == 'gcc'
+        run: |
+          status=0
+          grep -rnE '\bfloat\b|\bdouble\b|math\.h' include src || status=$?
+          # grep exits with 1 only when it searched everything and found nothing.
+          if [ "$status" -ne 1 ]; then
+            echo "::error::The core must use integer arithmetic only (grep status $status)."
+            exit 1
+          fi
+
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: |
+          if ! command -v ninja; then
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              sudo apt-get update && sudo apt-get install -y ninja-build
+            else
+              brew install ninja
+            fi
+          fi
+
+      - name: Build and test (static and shared)
+        if: runner.os != 'Windows'
+        env:
+          CC: ${{ matrix.compiler }}
+        run: |
+          for shared in OFF ON; do
+            echo "::group::MOJO8_BUILD_SHARED=$shared"
+            cmake -B "build/shared-$shared" -G Ninja \
+              -DMOJO8_BUILD_EXAMPLES=OFF \
+              -DMOJO8_BUILD_TESTS=ON \
+              -DMOJO8_BUILD_SHARED="$shared" \
+              -DMOJO8_WARNINGS_AS_ERRORS=ON
+            cmake --build "build/shared-$shared"
+            ctest --test-dir "build/shared-$shared" --output-on-failure --no-tests=error
+            echo "::endgroup::"
+          done
+
+      # The default Visual Studio generator finds MSVC by itself and is multi-config.
+      - name: Build and test with MSVC (static and shared)
+        if: runner.os == 'Windows'
+        run: |
+          for shared in OFF ON; do
+            echo "::group::MOJO8_BUILD_SHARED=$shared"
+            cmake -B "build/shared-$shared" \
+              -DMOJO8_BUILD_EXAMPLES=OFF \
+              -DMOJO8_BUILD_TESTS=ON \
+              -DMOJO8_BUILD_SHARED="$shared" \
+              -DMOJO8_WARNINGS_AS_ERRORS=ON
+            cmake --build "build/shared-$shared" --config Debug
+            ctest --test-dir "build/shared-$shared" -C Debug --output-on-failure --no-tests=error
+            echo "::endgroup::"
+          done
+
+  # Everything, including both sample hosts, in the Nix Flake dev shell.
+  full-nix:
+    name: full-nix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: nix develop --command bash -euo pipefail {0}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build and test (debug)
+        run: |
+          cmake --preset debug
+          cmake --build --preset debug
+          ctest --preset debug --no-tests=error
+
+      - name: Check the libretro core exports
+        run: |
+          core=build/debug/examples/libretro_sandbox/mojo8_sandbox_libretro
+          if [ "$(uname -s)" = "Darwin" ]; then
+            # Mach-O names carry a leading underscore.
+            symbols=$(nm -gU "$core.dylib" | awk 'NF == 3 { sub(/^_/, "", $3); print $2, $3 }')
+          else
+            symbols=$(nm -D --defined-only "$core.so" | awk '{ print $2, $3 }')
+          fi
+          echo "$symbols"
+          if echo "$symbols" | grep -vE '^[TW] retro_[a-z0-9_]+$'; then
+            echo "::error::The core exports symbols outside the libretro API (listed above)."
+            exit 1
+          fi
+          count=$(echo "$symbols" | wc -l | tr -d ' ')
+          if [ "$count" -ne 25 ]; then
+            echo "::error::Expected 25 libretro entry points, found $count."
+            exit 1
+          fi
+
+      - name: Build and test (ASan + UBSan)
+        run: |
+          export UBSAN_OPTIONS=halt_on_error=1
+          export ASAN_OPTIONS=halt_on_error=1
+          # LeakSanitizer is not supported on macOS.
+          if [ "$(uname -s)" = "Linux" ]; then
+            export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+          fi
+          cmake --preset sanitize
+          cmake --build --preset sanitize
+          ctest --preset sanitize --no-tests=error
+
+  # The libretro core and its host loader test on Windows, without SDL3.
+  libretro-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -B build/libretro \
+            -DMOJO8_BUILD_EXAMPLES=ON \
+            -DMOJO8_BUILD_SDL3_SANDBOX=OFF \
+            -DMOJO8_BUILD_LIBRETRO_SANDBOX=ON \
+            -DMOJO8_BUILD_TESTS=ON \
+            -DMOJO8_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build/libretro --config Debug
+
+      - name: Test
+        run: ctest --test-dir build/libretro -C Debug --output-on-failure --no-tests=error
+
+  # The WebAssembly demo, built as in pages.yml but not deployed.
+  web-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          actions-cache-folder: emsdk-cache
+
+      # Update the key together with GIT_TAG in examples/sdl3_sandbox/CMakeLists.txt.
+      # Only the source: build files would go stale when the floating Emscripten version changes.
+      - name: Cache SDL3 source
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: build/web/_deps/sdl3-src
+          key: sdl3-release-3.4.22-${{ runner.os }}
+
+      - name: Build
+        run: |
+          extra_args=()
+          if [ "${{ steps.sdl3-cache.outputs.cache-hit }}" = "true" ]; then
+            extra_args+=(-DFETCHCONTENT_SOURCE_DIR_SDL3="$PWD/build/web/_deps/sdl3-src")
+          fi
+          emcmake cmake -B build/web -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMOJO8_BUILD_TESTS=OFF \
+            -DMOJO8_BUILD_EXAMPLES=ON \
+            -DMOJO8_WARNINGS_AS_ERRORS=ON \
+            "${extra_args[@]}"
+          cmake --build build/web --target mojo8_sdl3_sandbox
+
+      - name: Check the outputs
+        run: |
+          for file in index.html index.js index.wasm; do
+            test -s "build/web/examples/sdl3_sandbox/$file" || {
+              echo "::error::$file is missing or empty."
+              exit 1
+            }
+          done

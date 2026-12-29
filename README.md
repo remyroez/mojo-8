@@ -1,5 +1,7 @@
 # MOJO-8
 
+[![CI](https://github.com/remyroez/mojo-8/actions/workflows/ci.yml/badge.svg)](https://github.com/remyroez/mojo-8/actions/workflows/ci.yml)
+
 **MOJO-8** is a dependency-free **C11** video and audio library designed to power hardware-accurate 8-bit fantasy consoles.
 
 > **Core Concept — "Emulator as Game Engine":**

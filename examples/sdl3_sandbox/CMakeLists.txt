@@ -40,6 +40,8 @@ set_target_properties(
     CXX_EXTENSIONS OFF
 )
 
+mojo8_copy_runtime_dll(mojo8_sdl3_sandbox)
+
 # These apply to the sandbox only, never to a fetched SDL3.
 if(MSVC)
   target_compile_options(mojo8_sdl3_sandbox PRIVATE /W4)

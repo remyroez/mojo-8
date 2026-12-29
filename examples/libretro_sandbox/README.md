@@ -30,7 +30,7 @@ Use `release` instead of `debug` for an optimized build. The core is written to 
 | Linux | `mojo8_sandbox_libretro.so` |
 | Windows | `mojo8_sandbox_libretro.dll` |
 
-The core itself does not use SDL3, but configuring with `MOJO8_BUILD_EXAMPLES=ON` also sets up the SDL3 sandbox, which does. The web build leaves this core out. See the [root README](../../README.md#quick-start) for building without Nix.
+The core itself does not use SDL3. The presets also build the SDL3 sandbox, which does; to build only this core, configure with `-DMOJO8_BUILD_EXAMPLES=ON -DMOJO8_BUILD_SDL3_SANDBOX=OFF`. The web build leaves this core out. See the [root README](../../README.md#quick-start) for building without Nix.
 
 ## Run in RetroArch
 
