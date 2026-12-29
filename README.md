@@ -21,6 +21,7 @@ mojo-8/
 ├── examples/sdl3_sandbox/  # C++20 + SDL3 host sample: presets, master palettes, README.md
 ├── tests/                  # Pure C11 unit tests (CTest)
 ├── docs/architecture.md    # Hardware constraint architecture & roadmap
+├── docs/video-spec.md      # Video PPU specification
 ├── flake.nix               # Reproducible Nix dev shell (CMake, Ninja, SDL3, clang-tools)
 └── CMakePresets.json       # debug / release / sanitize build presets
 ```

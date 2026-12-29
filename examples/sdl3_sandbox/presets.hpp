@@ -27,6 +27,10 @@ enum class PresetId {
 struct SandboxPreset {
     const char* name = "";
     mojo8_config_t config{};
+    /* Registers the host applies right after mojo8_create(). */
+    int32_t sprite_offset_x = 0;
+    int32_t sprite_offset_y = 0;
+    mojo8_mirroring_t mirroring = MOJO8_MIRROR_SINGLE;
     uint32_t target_fps_num = 60U;
     uint32_t target_fps_den = 1U;
     MasterPalette master_palette{};
@@ -79,8 +83,14 @@ inline SandboxPreset make_console8() {
                 .bg_palette_count = 4U,
                 .obj_palette_count = 4U,
                 .colors_per_palette = 4U,
+                .pattern_table_count = 2U,
+                .tiles_per_pattern_table = 256U,
+                .nametable_count = 2U,
                 .max_sprites = 64U,
                 .max_sprites_per_scanline = 8U,
+                .on_scanline = nullptr,
+                .on_sprite0_hit = nullptr,
+                .callback_user_data = nullptr,
             },
             .audio = {
                 .sample_rate = 44100U,
@@ -94,6 +104,9 @@ inline SandboxPreset make_console8() {
             },
             .allocator = {.alloc = nullptr, .free = nullptr, .user_data = nullptr},
         },
+        .sprite_offset_x = 0,
+        .sprite_offset_y = 1,
+        .mirroring = MOJO8_MIRROR_VERTICAL,
         .target_fps_num = 60U,
         .target_fps_den = 1U,
         .master_palette = k_console8_palette,
@@ -116,8 +129,14 @@ inline SandboxPreset make_handheld8() {
                 .bg_palette_count = 1U,
                 .obj_palette_count = 2U,
                 .colors_per_palette = 4U,
+                .pattern_table_count = 1U,
+                .tiles_per_pattern_table = 256U,
+                .nametable_count = 1U,
                 .max_sprites = 40U,
                 .max_sprites_per_scanline = 10U,
+                .on_scanline = nullptr,
+                .on_sprite0_hit = nullptr,
+                .callback_user_data = nullptr,
             },
             .audio = {
                 .sample_rate = 44100U,
@@ -131,6 +150,9 @@ inline SandboxPreset make_handheld8() {
             },
             .allocator = {.alloc = nullptr, .free = nullptr, .user_data = nullptr},
         },
+        .sprite_offset_x = -8,
+        .sprite_offset_y = -16,
+        .mirroring = MOJO8_MIRROR_SINGLE,
         .target_fps_num = 60U,
         .target_fps_den = 1U,
         .master_palette = k_handheld8_palette,
@@ -153,8 +175,14 @@ inline SandboxPreset make_master8() {
                 .bg_palette_count = 1U,
                 .obj_palette_count = 1U,
                 .colors_per_palette = 16U,
+                .pattern_table_count = 1U,
+                .tiles_per_pattern_table = 512U,
+                .nametable_count = 1U,
                 .max_sprites = 64U,
                 .max_sprites_per_scanline = 8U,
+                .on_scanline = nullptr,
+                .on_sprite0_hit = nullptr,
+                .callback_user_data = nullptr,
             },
             .audio = {
                 .sample_rate = 44100U,
@@ -168,6 +196,9 @@ inline SandboxPreset make_master8() {
             },
             .allocator = {.alloc = nullptr, .free = nullptr, .user_data = nullptr},
         },
+        .sprite_offset_x = 0,
+        .sprite_offset_y = 1,
+        .mirroring = MOJO8_MIRROR_SINGLE,
         .target_fps_num = 60U,
         .target_fps_den = 1U,
         .master_palette = k_master8_palette,

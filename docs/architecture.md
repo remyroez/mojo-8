@@ -27,32 +27,39 @@ Many modern fantasy consoles and retro-styled engines either:
 
 | Member | Constraints |
 | :--- | :--- |
-| `video` (`mojo8_video_config_t`) | Resolution, tile size, attribute cell size, palette size (up to 256), BG/OBJ sub-palettes, sprites total / per scanline |
+| `video` (`mojo8_video_config_t`) | Resolution, tile size, attribute cell size, palette size (up to 256), BG/OBJ sub-palettes, pattern tables, nametables (1–4), sprites total / per scanline, optional raster callbacks |
 | `audio` (`mojo8_audio_config_t`) | Sample rate, output channels, pulse / triangle / noise / wave / DPCM channel counts, DAC bits |
 | `allocator` (`mojo8_allocator_t`) | Optional custom allocator (set both callbacks or neither) |
 
 Hardware presets and master palettes live in hosts and samples, not in the core. See [`examples/sdl3_sandbox/README.md`](../examples/sdl3_sandbox/README.md) for three sample presets.
 
-## 4. Host Integration Model
+## 4. Video Pipeline
+
+The PPU renders one scanline at a time from VRAM owned by the context: pattern tables, nametables (tile and block tables), BG/OBJ palettes, and OAM. All VRAM is allocated in `mojo8_create()`; nothing is allocated per frame. Hosts write VRAM and registers through `mojo8_video_*` functions, including from the `on_scanline` callback for raster effects such as split-screen scrolling.
+
+[`docs/video-spec.md`](video-spec.md) is the authoritative specification of the data model, rendering rules, and status flags.
+
+## 5. Host Integration Model
 
 ### SDL3 Host (`examples/sdl3_sandbox/`)
 1. Fill a `mojo8_config_t` (the sandbox uses its own presets) and create a `mojo8_context_t` with `mojo8_create()`.
 2. Allocate a `uint8_t` index buffer and an `XRGB8888` `SDL_Texture` (`SDL_TEXTUREACCESS_STREAMING`, `SDL_SCALEMODE_NEAREST`) matching `mojo8_video_get_size()`.
-3. Open an `SDL_AudioStream` (`SDL_AUDIO_S16`) matching `config.audio.sample_rate` and `config.audio.output_channels`.
-4. Each frame: update game/engine state → write MOJO-8 registers/VRAM → `mojo8_step_frame()` → `mojo8_video_render()` → convert indices to `XRGB8888` with the host master palette → `mojo8_audio_render()`.
+3. Upload pattern tiles, palettes, and nametables, and set registers such as mirroring and the sprite offset.
+4. Open an `SDL_AudioStream` (`SDL_AUDIO_S16`) matching `config.audio.sample_rate` and `config.audio.output_channels`.
+5. Each frame: `mojo8_step_frame()` → update game/engine state → write MOJO-8 registers, VRAM, and OAM → `mojo8_video_render()` → convert indices to `XRGB8888` with the host master palette → `mojo8_audio_render()`.
 
 ### libretro Core (Planned Host)
 * `retro_get_system_av_info`: `width`, `height`, and `sample_rate` come from `mojo8_config_t`; the frame rate comes from the host.
 * `retro_run`: steps game logic + `mojo8_step_frame()`, renders palette indices, converts them with the host master palette (to `XRGB8888` or `RGB565`) for `video_cb`, renders PCM to `audio_batch_cb`.
-* `retro_serialize` / `retro_unserialize`: clean snapshot of `mojo8_context_t` state (no internal pointers inside serialized hardware RAM).
+* `retro_serialize` / `retro_unserialize`: planned snapshot of `mojo8_context_t` state. VRAM buffers are flat arrays that contain no pointers, so they can be copied as they are.
 
-## 5. Development Roadmap
+## 6. Development Roadmap
 
-1. **Phase 0 — Foundation (Current)**
+1. **Phase 0 — Foundation (Done)**
    * Pure C11 build, Nix Flake reproducibility, `mojo8_config_t` validation, palette-index output, deterministic integer pulse synthesizer, SDL3 sandbox, CTest suite.
-2. **Phase 1 — Authentic Tile & Sprite Video Pipeline (PPU/VDP)**
-   * CHR pattern tables (2bpp / 4bpp planar tiles), nametables with hardware scrolling, attribute tables (per-16×16 or per-8×8 cell palette rules), BG/OBJ palette RAM with transparent index 0, OAM sprite evaluation with per-scanline sprite limit & overflow flag, scanline raster callback (for HBlank raster effects / split-screen scrolling!).
-3. **Phase 2 — Authentic 8-bit Audio Pipeline (APU/PSG)**
+2. **Phase 1 — Authentic Tile & Sprite Video Pipeline (Done)**
+   * Uncompressed pattern tables, nametables with four mirroring modes and hardware scrolling, block (attribute) tables, BG/OBJ palettes with transparent index 0, OAM evaluation with per-scanline limit and overflow flag, 8×8 / 8×16 sprites, sprite 0 hit, and scanline callbacks. See the [video specification](video-spec.md).
+3. **Phase 2 — Authentic 8-bit Audio Pipeline (APU/PSG, Next)**
    * Pulse (duty, envelope, sweep, length counter), Triangle (4-bit 32-step waveform), Noise (15-bit LFSR with metallic/short mode), Wave table / DPCM channels, authentic non-linear hardware mixer curve & low-pass/high-pass filtering.
 4. **Phase 3 — Ecosystem & Integration**
    * State serialization API (save states / rewind), C ABI stability checks, libretro reference sample.

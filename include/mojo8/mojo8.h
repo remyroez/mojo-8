@@ -26,6 +26,7 @@ MOJO8_API mojo8_status_t mojo8_create(
 
 MOJO8_API void mojo8_destroy(mojo8_context_t* ctx);
 
+/* Restores the power-on state. Returns MOJO8_ERR_INVALID_ARG when called from a render callback. */
 MOJO8_API mojo8_status_t mojo8_reset(mojo8_context_t* ctx);
 
 MOJO8_API mojo8_status_t mojo8_step_frame(mojo8_context_t* ctx);
