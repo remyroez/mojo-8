@@ -26,6 +26,7 @@ cmake_dependent_option(
   OFF
 )
 option(MOJO8_BUILD_TESTS "Build mojo8 unit tests" ${PROJECT_IS_TOP_LEVEL})
+option(MOJO8_INSTALL "Generate install targets for mojo8" ${PROJECT_IS_TOP_LEVEL})
 option(MOJO8_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 if(PROJECT_IS_TOP_LEVEL)
@@ -51,6 +52,8 @@ target_compile_features(mojo8 PUBLIC c_std_11)
 set_target_properties(
   mojo8
   PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
@@ -61,7 +64,6 @@ target_include_directories(
   mojo8
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
@@ -121,4 +123,64 @@ if(MOJO8_BUILD_SDL3_SANDBOX)
 endif()
 if(MOJO8_BUILD_LIBRETRO_SANDBOX)
   add_subdirectory(examples/libretro_sandbox)
+endif()
+
+if(MOJO8_INSTALL)
+  include(GNUInstallDirs)
+  include(CMakePackageConfigHelpers)
+
+  set(_mojo8_cmake_dir ${CMAKE_INSTALL_LIBDIR}/cmake/mojo8)
+
+  install(
+    TARGETS mojo8
+    EXPORT mojo8Targets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  )
+  install(DIRECTORY include/mojo8 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(
+    EXPORT mojo8Targets
+    FILE mojo8Targets.cmake
+    NAMESPACE mojo8::
+    DESTINATION ${_mojo8_cmake_dir}
+  )
+
+  configure_package_config_file(
+    cmake/mojo8Config.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/mojo8Config.cmake
+    INSTALL_DESTINATION ${_mojo8_cmake_dir}
+  )
+  write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/mojo8ConfigVersion.cmake
+    COMPATIBILITY SameMinorVersion
+  )
+  install(
+    FILES
+      ${CMAKE_CURRENT_BINARY_DIR}/mojo8Config.cmake
+      ${CMAKE_CURRENT_BINARY_DIR}/mojo8ConfigVersion.cmake
+    DESTINATION ${_mojo8_cmake_dir}
+  )
+
+  # The install directories may be absolute (Nix passes them that way) or relative to the prefix.
+  foreach(_mojo8_dir IN ITEMS LIBDIR INCLUDEDIR)
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_${_mojo8_dir}}")
+      set(MOJO8_PC_${_mojo8_dir} "${CMAKE_INSTALL_${_mojo8_dir}}")
+    else()
+      set(MOJO8_PC_${_mojo8_dir} "\${prefix}/${CMAKE_INSTALL_${_mojo8_dir}}")
+    endif()
+  endforeach()
+  set(MOJO8_PC_EXTRA_CFLAGS "")
+  if(WIN32 AND MOJO8_BUILD_SHARED)
+    set(MOJO8_PC_EXTRA_CFLAGS " -DMOJO8_USING_SHARED")
+  endif()
+  # The prefix is filled in while installing, so that `cmake --install --prefix` is honored.
+  set(MOJO8_PC_PREFIX "@CMAKE_INSTALL_PREFIX@")
+  configure_file(cmake/mojo8.pc.in ${CMAKE_CURRENT_BINARY_DIR}/mojo8.pc.in @ONLY)
+  install(
+    CODE
+      "configure_file(\"${CMAKE_CURRENT_BINARY_DIR}/mojo8.pc.in\" \"${CMAKE_CURRENT_BINARY_DIR}/mojo8.pc\" @ONLY)"
+  )
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mojo8.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 endif()

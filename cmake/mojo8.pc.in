@@ -1,0 +1,10 @@
+prefix=@MOJO8_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@MOJO8_PC_LIBDIR@
+includedir=@MOJO8_PC_INCLUDEDIR@
+
+Name: mojo8
+Description: @PROJECT_DESCRIPTION@
+Version: @PROJECT_VERSION@
+Libs: "-L${libdir}" -lmojo8
+Cflags: "-I${includedir}"@MOJO8_PC_EXTRA_CFLAGS@

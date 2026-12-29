@@ -69,14 +69,14 @@ jobs:
             done
           done
 
-      - name: Install Ninja
+      - name: Install Ninja and pkg-config
         if: runner.os != 'Windows'
         run: |
-          if ! command -v ninja; then
+          if ! command -v ninja || ! command -v pkg-config; then
             if [ "$RUNNER_OS" = "Linux" ]; then
-              sudo apt-get update && sudo apt-get install -y ninja-build
+              sudo apt-get update && sudo apt-get install -y ninja-build pkg-config
             else
-              brew install ninja
+              brew install ninja pkgconf
             fi
           fi
 
@@ -88,6 +88,7 @@ jobs:
           for shared in OFF ON; do
             echo "::group::MOJO8_BUILD_SHARED=$shared"
             cmake -B "build/shared-$shared" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug \
               -DMOJO8_BUILD_EXAMPLES=OFF \
               -DMOJO8_BUILD_TESTS=ON \
               -DMOJO8_BUILD_SHARED="$shared" \
@@ -111,6 +112,53 @@ jobs:
             cmake --build "build/shared-$shared" --config Debug
             ctest --test-dir "build/shared-$shared" -C Debug --output-on-failure --no-tests=error
             echo "::endgroup::"
+          done
+
+      # Single-config builds must use the same build type as --config, or the install is incomplete.
+      - name: Consume from downstream CMake projects (static and shared)
+        env:
+          CC: ${{ runner.os != 'Windows' && matrix.compiler || '' }}
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            root=$(pwd -W) # CMake needs D:/..., not the /d/... of Git Bash.
+            unset CC
+          else
+            root=$PWD
+            export CMAKE_GENERATOR=Ninja
+          fi
+          consume() {
+            local dir=$1
+            shift
+            cmake -S tests/consumer -B "$dir" -DCMAKE_BUILD_TYPE=Debug "$@"
+            cmake --build "$dir" --config Debug
+            ctest --test-dir "$dir" -C Debug --output-on-failure --no-tests=error
+          }
+          for shared in OFF ON; do
+            prefix="$root/build/prefix-$shared"
+            echo "::group::find_package, MOJO8_BUILD_SHARED=$shared"
+            cmake --install "build/shared-$shared" --config Debug --prefix "$prefix"
+            consume "build/consumer-package-$shared" -DCMAKE_PREFIX_PATH="$prefix"
+            echo "::endgroup::"
+            echo "::group::add_subdirectory, MOJO8_BUILD_SHARED=$shared"
+            consume "build/consumer-source-$shared" \
+              -DMOJO8_CONSUMER_SOURCE_DIR="$root" \
+              -DMOJO8_BUILD_SHARED="$shared"
+            echo "::endgroup::"
+          done
+
+      - name: Consume through pkg-config (static and shared)
+        if: runner.os != 'Windows'
+        env:
+          CC: ${{ matrix.compiler }}
+        run: |
+          for shared in OFF ON; do
+            prefix="$PWD/build/prefix-$shared"
+            output=$(PKG_CONFIG_PATH="$prefix/lib/pkgconfig" pkg-config --cflags --libs mojo8)
+            echo "MOJO8_BUILD_SHARED=$shared: $output"
+            read -ra flags <<< "$output"
+            "$CC" -std=c11 -Wall -Wextra -Wpedantic -Werror tests/consumer/main.c \
+              "${flags[@]}" -Wl,-rpath,"$prefix/lib" -o "build/consumer-pkg-config-$shared"
+            "build/consumer-pkg-config-$shared"
           done
 
   # Everything, including both sample hosts, in the Nix Flake dev shell.
@@ -171,6 +219,34 @@ jobs:
           cmake --preset sanitize
           cmake --build --preset sanitize
           ctest --preset sanitize --no-tests=error
+
+      # The builds run the unit tests in their check phase.
+      - name: Build and consume the flake packages
+        run: |
+          paths=$(nix build --no-link --print-out-paths --print-build-logs .#default .#mojo8-shared)
+          count=0
+          for out in $paths; do
+            echo "::group::$out"
+            for file in \
+              include/mojo8/mojo8.h \
+              lib/cmake/mojo8/mojo8Config.cmake \
+              lib/pkgconfig/mojo8.pc
+            do
+              test -s "$out/$file" || {
+                echo "::error::$out/$file is missing or empty."
+                exit 1
+              }
+            done
+            count=$((count + 1))
+            cmake -S tests/consumer -B "build/consumer-nix-$count" -G Ninja -DCMAKE_PREFIX_PATH="$out"
+            cmake --build "build/consumer-nix-$count"
+            ctest --test-dir "build/consumer-nix-$count" --output-on-failure --no-tests=error
+            echo "::endgroup::"
+          done
+          if [ "$count" -ne 2 ]; then
+            echo "::error::Expected 2 package outputs, found $count."
+            exit 1
+          fi
 
   # The libretro core and its host loader test on Windows, without SDL3.
   libretro-windows:
