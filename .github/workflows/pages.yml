@@ -1,0 +1,80 @@
+name: Deploy live demo to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Let a running deployment finish; only the newest queued one follows it.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          actions-cache-folder: emsdk-cache
+
+      # Update the key together with GIT_TAG in examples/sdl3_sandbox/CMakeLists.txt.
+      # Only the source: build files would go stale when the floating Emscripten version changes.
+      - name: Cache SDL3 source
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: build/web/_deps/sdl3-src
+          key: sdl3-release-3.4.22-${{ runner.os }}
+
+      - name: Build
+        run: |
+          extra_args=()
+          if [ "${{ steps.sdl3-cache.outputs.cache-hit }}" = "true" ]; then
+            extra_args+=(-DFETCHCONTENT_SOURCE_DIR_SDL3="$PWD/build/web/_deps/sdl3-src")
+          fi
+          emcmake cmake -B build/web -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMOJO8_BUILD_TESTS=OFF \
+            -DMOJO8_BUILD_EXAMPLES=ON \
+            -DMOJO8_WARNINGS_AS_ERRORS=ON \
+            "${extra_args[@]}"
+          cmake --build build/web --target mojo8_sdl3_sandbox
+
+      - name: Package the site
+        run: |
+          mkdir -p dist
+          cp build/web/examples/sdl3_sandbox/index.html \
+             build/web/examples/sdl3_sandbox/index.js \
+             build/web/examples/sdl3_sandbox/index.wasm \
+             dist/
+          touch dist/.nojekyll
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

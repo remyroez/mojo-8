@@ -4,7 +4,13 @@
 
 #include "mojo8/mojo8.h"
 
+#define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -14,6 +20,28 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef __EMSCRIPTEN__
+/* Hooks into the page (web/shell.html). Each one does nothing if the page does not define it. */
+
+EM_JS_DEPS(mojo8_sandbox, "$UTF8ToString");
+
+/* Tells the page to refresh its controls. `notice` is the short message to show, or "". */
+EM_JS(void, mojo8_js_sync_ui, (const char* notice), {
+    if (typeof window.mojo8SyncUI === 'function') window.mojo8SyncUI(UTF8ToString(notice));
+});
+
+/* Tells the page that the app has ended and will not run again. */
+EM_JS(void, mojo8_js_stopped, (int failed), {
+    if (typeof window.mojo8Stopped === 'function') window.mojo8Stopped(failed !== 0);
+});
+
+/* Browsers keep Web Audio suspended until the user interacts with the page. */
+EM_JS(void, mojo8_js_unlock_audio, (void), {
+    const context = Module['SDL3'] && Module['SDL3'].audioContext;
+    if (context && context.state !== 'running') context.resume().catch(() => {});
+});
+#endif
 
 namespace {
 
@@ -48,6 +76,7 @@ struct SandboxHost {
     sandbox::ChiptunePlayer music;
     uint16_t width = 0;
     uint16_t height = 0;
+    PresetId active_preset_id = PresetId::Console8;
     SandboxPreset active_preset{};
     SaveSlot save_slot;
     std::string notice;         /* Short message in the window title. */
@@ -80,6 +109,7 @@ struct SandboxHost {
             return false;
         }
         ctx.reset(raw_ctx);
+        active_preset_id = preset_id;
         active_preset = std::move(preset);
 
         if (!scene.load(ctx.get(), preset_id, active_preset)) {
@@ -143,13 +173,36 @@ struct SandboxHost {
         return true;
     }
 
+    /* Duration of one emulated video frame. */
+    uint64_t step_ns() const {
+        return (1000000000ULL * active_preset.target_fps_den) / active_preset.target_fps_num;
+    }
+
+    /* Advances the emulation by one video frame. The song advances in queue_audio() instead. */
+    void step() {
+        mojo8_step_frame(ctx.get());
+        scene.update(ctx.get());
+    }
+
+    /* MOJO-8 renders palette indices; the host turns them into RGB and uploads them. */
+    bool render_frame() {
+        mojo8_video_render(ctx.get(), index_buffer.data(), width);
+        convert_indices();
+        const size_t pitch = static_cast<size_t>(width) * sizeof(uint32_t);
+        if (!SDL_UpdateTexture(texture, nullptr, framebuffer.data(), static_cast<int>(pitch))) {
+            std::fprintf(stderr, "SDL_UpdateTexture failed: %s\n", SDL_GetError());
+            return false;
+        }
+        return true;
+    }
+
     /*
      * Tops up the SDL audio queue. The song advances with the audio it renders, not with the
      * display. Each call renders at most a full queue (4 ticks, about 67 ms), so sound keeps up
      * with displays somewhat below 60 Hz but gaps if a video frame takes longer than the queue.
      * Returns false if audio can no longer be rendered or queued.
      */
-    bool pump_audio() {
+    bool queue_audio() {
         constexpr int k_queued_ticks = 4;
 
         const mojo8_audio_config_t& audio = active_preset.config.audio;
@@ -181,6 +234,12 @@ struct SandboxHost {
         return true;
     }
 
+    void toggle_mute(SDL_Window* window) {
+        muted = !muted;
+        mojo8_audio_set_muted(ctx.get(), muted);
+        update_title(window);
+    }
+
     void save_state(SDL_Window* window) {
         save_slot.state.resize(mojo8_state_size(ctx.get()));
         const mojo8_status_t status = mojo8_state_save(
@@ -196,27 +255,30 @@ struct SandboxHost {
         show_notice(window, "STATE SAVED");
     }
 
-    void load_state(SDL_Window* window) {
+    /* Returns true if the context now holds the saved state, so the picture must be redrawn. */
+    bool load_state(SDL_Window* window) {
         if (save_slot.state.empty()) {
             show_notice(window, "NO SAVED STATE");
-            return;
+            return false;
         }
         const mojo8_status_t status =
             mojo8_state_load(ctx.get(), save_slot.state.data(), save_slot.state.size());
         if (status != MOJO8_OK) {
             std::fprintf(stderr, "mojo8_state_load failed: %d\n", static_cast<int>(status));
             show_notice(window, "LOAD FAILED");
-            return;
+            return false;
         }
         music = save_slot.music;
+        scene.update(ctx.get()); /* Refreshes the scroll position the scene keeps on the host. */
         /* Drop audio rendered before the load so that the restored song is heard at once. */
         if (!SDL_ClearAudioStream(audio_stream)) {
             /* The load itself succeeded; the old audio just plays to its end first. */
             std::fprintf(stderr, "Warning: SDL_ClearAudioStream failed: %s\n", SDL_GetError());
             show_notice(window, "STATE LOADED, AUDIO NOT CLEARED");
-            return;
+            return true;
         }
         show_notice(window, "STATE LOADED");
+        return true;
     }
 
     void show_notice(SDL_Window* window, const char* text) {
@@ -254,117 +316,285 @@ struct SandboxHost {
         }
         title += " | [1] Console-8  [2] Handheld-8  [3] Master-8  [M] Mute  [F5] Save  [F8] Load";
         SDL_SetWindowTitle(window, title.c_str());
+#ifdef __EMSCRIPTEN__
+        mojo8_js_sync_ui(notice.c_str());
+#endif
     }
 };
 
-}  // namespace
-
-int main() {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
-        return 1;
-    }
-
+/* Everything the app owns. SDL passes it to every callback, so there is no global state. */
+struct AppState {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
+    SandboxHost host;
+    uint64_t last_ticks_ns = 0; /* SDL_GetTicksNS() at the previous iteration. */
+    uint64_t step_accum_ns = 0; /* Elapsed time not yet covered by emulated frames. */
+    bool has_rendered_frame = false; /* The texture holds a picture of the active preset. */
+#ifdef __EMSCRIPTEN__
+    bool failed = false; /* A page button hit a fatal error; the next iteration ends the app. */
+#endif
+
+    /*
+     * Discards elapsed time, so a slow preset switch is not followed by a burst of frames.
+     * Starting half a step in keeps the small timing jitter of a 60 Hz display away from the step
+     * boundary, where it would make refreshes alternate between zero and two steps.
+     */
+    void reset_timing() {
+        step_accum_ns = host.step_ns() / 2U;
+        last_ticks_ns = SDL_GetTicksNS();
+    }
+
+    bool render_frame() {
+        has_rendered_frame = host.render_frame();
+        return has_rendered_frame;
+    }
+
+    /*
+     * Loads a preset and draws its first frame, so the texture is never presented empty.
+     * A failure leaves the host without usable media, so the app must end.
+     */
+    bool switch_preset(PresetId preset_id) {
+        has_rendered_frame = false;
+        if (!host.load_preset(window, renderer, preset_id)) {
+            return false;
+        }
+        host.step();
+        if (!render_frame()) {
+            return false;
+        }
+        reset_timing();
+        return true;
+    }
+
+    /* Returns false on a fatal error. A state that does not load is not fatal. */
+    bool load_state() {
+        return !host.load_state(window) || render_frame();
+    }
+};
+
+#ifdef __EMSCRIPTEN__
+/* Page buttons call into the app from outside the SDL callbacks, so they need a global. */
+static AppState* g_web_app = nullptr;
+
+/*
+ * Resumes audio after a user gesture. The device itself is never paused; what usually needs
+ * resuming is the browser's audio context, and only a user gesture may do that.
+ */
+void web_unlock_audio(AppState& state) {
+    SDL_AudioStream* stream = state.host.audio_stream;
+    if (stream == nullptr) {
+        return;
+    }
+    if (SDL_AudioStreamDevicePaused(stream) && !SDL_ResumeAudioStreamDevice(stream)) {
+        std::fprintf(stderr, "Warning: SDL_ResumeAudioStreamDevice failed: %s\n", SDL_GetError());
+    }
+    mojo8_js_unlock_audio();
+}
+#endif
+
+SDL_AppResult handle_key(AppState& state, SDL_Keycode key) {
+    bool ok = true;
+    switch (key) {
+    case SDLK_ESCAPE:
+#ifndef __EMSCRIPTEN__
+        return SDL_APP_SUCCESS;
+#else
+        break; /* A page has nothing to return to, so Esc must not end the app. */
+#endif
+    case SDLK_1:
+        ok = state.switch_preset(PresetId::Console8);
+        break;
+    case SDLK_2:
+        ok = state.switch_preset(PresetId::Handheld8);
+        break;
+    case SDLK_3:
+        ok = state.switch_preset(PresetId::Master8);
+        break;
+    case SDLK_M:
+        state.host.toggle_mute(state.window);
+        break;
+    case SDLK_F5:
+        state.host.save_state(state.window);
+        break;
+    case SDLK_F8:
+        ok = state.load_state();
+        break;
+    default:
+        break;
+    }
+    return ok ? SDL_APP_CONTINUE : SDL_APP_FAILURE;
+}
+
+}  // namespace
+
+/* SDL calls SDL_AppQuit() even if this fails, so all cleanup happens there. */
+SDL_AppResult SDL_AppInit(void** appstate, int /*argc*/, char* /*argv*/[]) {
+    auto* state = new AppState;
+    *appstate = state;
+
+    SDL_SetAppMetadata(
+        "MOJO-8 SDL3 Sandbox", mojo8_version_string(), "io.github.remyroez.mojo8.sandbox"
+    );
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return SDL_APP_FAILURE;
+    }
     if (!SDL_CreateWindowAndRenderer(
             "MOJO-8 SDL3 Sandbox",
             256 * 3,
             240 * 3,
             SDL_WINDOW_RESIZABLE,
-            &window,
-            &renderer
+            &state->window,
+            &state->renderer
         )) {
         std::fprintf(stderr, "SDL_CreateWindowAndRenderer failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        return 1;
+        return SDL_APP_FAILURE;
     }
-    SDL_SetRenderVSync(renderer, 1);
+    SDL_SetRenderVSync(state->renderer, 1);
 
-    SandboxHost host;
-    if (!host.load_preset(window, renderer, PresetId::Console8)) {
-        host.release_media();
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+    if (!state->switch_preset(PresetId::Console8)) {
+        return SDL_APP_FAILURE;
     }
-
-    bool running = true;
-    int exit_code = 0;
-    /* A failed switch leaves the host without usable media, so it ends the program. */
-    const auto switch_preset = [&](PresetId preset_id) {
-        if (!host.load_preset(window, renderer, preset_id)) {
-            running = false;
-            exit_code = 1;
-        }
-    };
-
-    while (running) {
-        SDL_Event event;
-        while (running && SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT) {
-                running = false;
-            } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                switch (event.key.key) {
-                case SDLK_ESCAPE:
-                    running = false;
-                    break;
-                case SDLK_1:
-                    switch_preset(PresetId::Console8);
-                    break;
-                case SDLK_2:
-                    switch_preset(PresetId::Handheld8);
-                    break;
-                case SDLK_3:
-                    switch_preset(PresetId::Master8);
-                    break;
-                case SDLK_M:
-                    host.muted = !host.muted;
-                    mojo8_audio_set_muted(host.ctx.get(), host.muted);
-                    host.update_title(window);
-                    break;
-                case SDLK_F5:
-                    host.save_state(window);
-                    break;
-                case SDLK_F8:
-                    host.load_state(window);
-                    break;
-                default:
-                    break;
-                }
-            }
-        }
-
-        if (!running) {
-            break;
-        }
-
-        host.expire_notice(window);
-
-        mojo8_step_frame(host.ctx.get());
-        host.scene.update(host.ctx.get());
-
-        /* MOJO-8 renders palette indices; the host turns them into RGB. */
-        mojo8_video_render(host.ctx.get(), host.index_buffer.data(), host.width);
-        host.convert_indices();
-        const size_t pitch = static_cast<size_t>(host.width) * sizeof(uint32_t);
-        SDL_UpdateTexture(host.texture, nullptr, host.framebuffer.data(), static_cast<int>(pitch));
-
-        if (!host.pump_audio()) {
-            exit_code = 1;
-            break;
-        }
-
-        SDL_SetRenderDrawColor(renderer, 12, 12, 16, 255);
-        SDL_RenderClear(renderer);
-        SDL_RenderTexture(renderer, host.texture, nullptr, nullptr);
-        SDL_RenderPresent(renderer);
-    }
-
-    host.release_media();
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
-    return exit_code;
+#ifdef __EMSCRIPTEN__
+    g_web_app = state;
+    mojo8_js_sync_ui("");
+#endif
+    return SDL_APP_CONTINUE;
 }
+
+SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
+    auto& state = *static_cast<AppState*>(appstate);
+    if (event->type == SDL_EVENT_QUIT) {
+        return SDL_APP_SUCCESS;
+    }
+    if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
+        const SDL_AppResult result = handle_key(state, event->key.key);
+#ifdef __EMSCRIPTEN__
+        web_unlock_audio(state); /* After the key, because a preset switch reopens the device. */
+#endif
+        return result;
+    }
+    return SDL_APP_CONTINUE;
+}
+
+/*
+ * Runs once per display refresh, whatever its rate. The emulation runs at the preset's own rate:
+ * a refresh runs as many emulated frames as real time calls for, which may be none.
+ */
+SDL_AppResult SDL_AppIterate(void* appstate) {
+    constexpr uint32_t k_max_steps = 4U;
+
+    auto& state = *static_cast<AppState*>(appstate);
+    SandboxHost& host = state.host;
+#ifdef __EMSCRIPTEN__
+    if (state.failed) {
+        return SDL_APP_FAILURE;
+    }
+#endif
+
+    host.expire_notice(state.window);
+
+    const uint64_t step_ns = host.step_ns();
+    const uint64_t now_ns = SDL_GetTicksNS();
+    const uint64_t dt_ns = now_ns - state.last_ticks_ns;
+    state.last_ticks_ns = now_ns;
+    /* After a long pause (such as a background tab), carry on instead of catching up. */
+    state.step_accum_ns += std::min(dt_ns, k_max_steps * step_ns);
+
+    uint32_t steps = 0U;
+    while (state.step_accum_ns >= step_ns && steps < k_max_steps) {
+        host.step();
+        state.step_accum_ns -= step_ns;
+        ++steps;
+    }
+    if ((steps > 0U || !state.has_rendered_frame) && !state.render_frame()) {
+        return SDL_APP_FAILURE;
+    }
+
+    if (!host.queue_audio()) {
+        return SDL_APP_FAILURE;
+    }
+
+    SDL_SetRenderDrawColor(state.renderer, 12, 12, 16, 255);
+    SDL_RenderClear(state.renderer);
+    SDL_RenderTexture(state.renderer, host.texture, nullptr, nullptr);
+    SDL_RenderPresent(state.renderer);
+    return SDL_APP_CONTINUE;
+}
+
+/* SDL calls SDL_Quit() after this returns. */
+void SDL_AppQuit(void* appstate, [[maybe_unused]] SDL_AppResult result) {
+#ifdef __EMSCRIPTEN__
+    g_web_app = nullptr;
+    mojo8_js_stopped(result == SDL_APP_FAILURE ? 1 : 0);
+#endif
+    auto* state = static_cast<AppState*>(appstate);
+    if (state == nullptr) {
+        return;
+    }
+    state->host.release_media();
+    SDL_DestroyRenderer(state->renderer);
+    SDL_DestroyWindow(state->window);
+    delete state;
+}
+
+#ifdef __EMSCRIPTEN__
+/*
+ * Functions for the page's buttons. JavaScript calls them as Module._mojo8_web_*() between SDL
+ * callbacks, inside the click, which is what lets them unlock audio. All are safe to call before
+ * the app has started and after it has ended.
+ */
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE void mojo8_web_select_preset(int index) {
+    if (g_web_app == nullptr || g_web_app->failed || index < 0 || index > 2) {
+        return;
+    }
+    if (!g_web_app->switch_preset(static_cast<PresetId>(index))) {
+        g_web_app->failed = true;
+        return;
+    }
+    web_unlock_audio(*g_web_app);
+}
+
+EMSCRIPTEN_KEEPALIVE void mojo8_web_toggle_mute(void) {
+    if (g_web_app == nullptr || g_web_app->failed) {
+        return;
+    }
+    g_web_app->host.toggle_mute(g_web_app->window);
+    web_unlock_audio(*g_web_app);
+}
+
+EMSCRIPTEN_KEEPALIVE void mojo8_web_save_state(void) {
+    if (g_web_app == nullptr || g_web_app->failed) {
+        return;
+    }
+    g_web_app->host.save_state(g_web_app->window);
+    web_unlock_audio(*g_web_app);
+}
+
+EMSCRIPTEN_KEEPALIVE void mojo8_web_load_state(void) {
+    if (g_web_app == nullptr || g_web_app->failed) {
+        return;
+    }
+    if (!g_web_app->load_state()) {
+        g_web_app->failed = true;
+        return;
+    }
+    web_unlock_audio(*g_web_app);
+}
+
+EMSCRIPTEN_KEEPALIVE int mojo8_web_get_preset_index(void) {
+    return g_web_app != nullptr ? static_cast<int>(g_web_app->host.active_preset_id) : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int mojo8_web_is_muted(void) {
+    return g_web_app != nullptr && g_web_app->host.muted ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int mojo8_web_has_saved_state(void) {
+    return g_web_app != nullptr && !g_web_app->host.save_slot.state.empty() ? 1 : 0;
+}
+
+}  // extern "C"
+#endif

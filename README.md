@@ -5,6 +5,8 @@
 > **Core Concept — "Emulator as Game Engine":**
 > Instead of forcing game developers onto a real 8-bit CPU assembly/SDK toolchain (which limits language choice and ergonomics) *or* ignoring authentic retro hardware limits altogether, MOJO-8 faithfully models 8-bit **video (PPU/VDP)** and **audio (APU/PSG)** constraints behind a clean, portable C API.
 
+**[▶ Live Demo](https://remyroez.github.io/mojo-8/)**: the SDL3 sandbox running in your browser through WebAssembly.
+
 ## Design Goals
 
 * **Pure C11 Core (`mojo8`)**: Zero external dependencies, no hidden global state, deterministic integer timing, and a clean C ABI easy to bind from C++, Rust, Zig, Lua, Go, Python, or WebAssembly.
@@ -19,7 +21,7 @@
 mojo-8/
 ├── include/mojo8/          # Public C11 headers (<mojo8/mojo8.h>)
 ├── src/                    # Pure C11 core library implementation
-├── examples/sdl3_sandbox/  # C++20 + SDL3 host sample: presets, master palettes, README.md
+├── examples/sdl3_sandbox/  # C++20 + SDL3 host sample (native and web): presets, master palettes, README.md
 ├── tests/                  # Pure C11 unit tests (CTest)
 ├── docs/architecture.md    # Hardware constraint architecture & roadmap
 ├── docs/video-spec.md      # Video PPU specification
@@ -67,7 +69,7 @@ ctest --test-dir build/core --output-on-failure
 ./build/debug/examples/sdl3_sandbox/mojo8_sdl3_sandbox
 ```
 
-See [`examples/sdl3_sandbox/README.md`](examples/sdl3_sandbox/README.md) for its keyboard controls and sample presets.
+See [`examples/sdl3_sandbox/README.md`](examples/sdl3_sandbox/README.md) for its keyboard controls, sample presets, and web build, or open the [live demo](https://remyroez.github.io/mojo-8/).
 
 ## License
 

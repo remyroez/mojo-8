@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Live demo of MOJO-8, a hardware-constrained 8-bit video and audio library in pure C11.">
+<meta name="color-scheme" content="dark">
+<title>MOJO-8</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='%2314151c' d='M0 0h8v8H0z'/%3E%3Cpath fill='%23ffb454' d='M1 1h1v1h1v1h2V2h1V1h1v6H6V4H5v1H3V4H2v3H1z'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0c0c10;
+    --panel: #16171f;
+    --line: #2c2e3b;
+    --text: #e6e4dc;
+    --dim: #a09fae;
+    --accent: #ffb454;
+    --error: #ff8f80;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  body {
+    margin: 0;
+    padding: 1rem;
+    background: var(--bg);
+    color: var(--text);
+    font: 0.875rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  }
+
+  .page { max-width: 768px; margin: 0 auto; }
+
+  header { margin-bottom: 0.75rem; }
+
+  .title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  h1 {
+    margin: 0;
+    color: var(--accent);
+    font-size: 1.5rem;
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+  }
+
+  header p { margin: 0.25rem 0 0; color: var(--dim); }
+
+  a { color: var(--accent); text-underline-offset: 0.2em; }
+
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* 3x size, or less if the window is too short to also show the controls and specs. */
+  .screen {
+    position: relative;
+    width: min(100%, max(16rem, (100vh - 22rem) * 16 / 15));
+    margin: 0 auto;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  /* SDL measures this element, so it must have no border or padding of its own. */
+  #canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 15;
+    background: var(--bg);
+    image-rendering: pixelated;
+    outline: none;
+    touch-action: pan-y !important; /* SDL sets an inline "none", which would block scrolling. */
+  }
+
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    padding: 1rem;
+    background: var(--bg);
+    text-align: center;
+  }
+
+  .overlay.error { color: var(--error); }
+  .overlay.error .blocks { display: none; }
+
+  .blocks { display: flex; gap: 6px; }
+  .blocks i { width: 10px; height: 10px; background: var(--accent); animation: blink 1s steps(2) infinite; }
+  .blocks i:nth-child(2) { animation-delay: 0.25s; }
+  .blocks i:nth-child(3) { animation-delay: 0.5s; }
+  @keyframes blink { to { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .blocks i { animation: none; } }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin: 0.75rem 0; }
+  .group { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+  button {
+    min-height: 2.5rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #14151c; }
+
+  .message { min-height: 1.5em; margin: 0 0 0.5rem; color: var(--accent); }
+
+  dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.125rem 1rem;
+    margin: 0;
+    padding: 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel);
+  }
+
+  dt { color: var(--dim); }
+  dd { margin: 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="title-row">
+      <h1>MOJO-8</h1>
+      <a href="https://github.com/remyroez/mojo-8">GitHub</a>
+    </div>
+    <p>Hardware-constrained 8-bit PPU &amp; APU in pure C11 — running via SDL3 + WebAssembly</p>
+  </header>
+
+  <main>
+    <div class="screen">
+      <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1" role="img" aria-label="MOJO-8 demo screen"></canvas>
+      <div class="overlay" id="overlay" role="status">
+        <div class="blocks" aria-hidden="true"><i></i><i></i><i></i></div>
+        <span id="overlay-text">Loading…</span>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="group" role="group" aria-label="Preset">
+        <button type="button" data-preset="0" aria-pressed="false" disabled>Console-8 [1]</button>
+        <button type="button" data-preset="1" aria-pressed="false" disabled>Handheld-8 [2]</button>
+        <button type="button" data-preset="2" aria-pressed="false" disabled>Master-8 [3]</button>
+      </div>
+      <div class="group" role="group" aria-label="Audio">
+        <button type="button" id="mute" disabled>Mute [M]</button>
+      </div>
+      <div class="group" role="group" aria-label="Save state">
+        <button type="button" id="save" disabled>Save [F5]</button>
+        <button type="button" id="load" disabled>Load [F8]</button>
+      </div>
+    </div>
+
+    <p class="message">
+      <span id="notice" role="status"></span>
+      <span id="audio-hint" hidden>Click any button or canvas to enable Web Audio</span>
+    </p>
+
+    <dl>
+      <dt>Preset</dt><dd id="spec-name">–</dd>
+      <dt>Resolution</dt><dd id="spec-resolution">–</dd>
+      <dt>Palette</dt><dd id="spec-palette">–</dd>
+      <dt>Audio channels</dt><dd id="spec-channels">–</dd>
+      <dt>Mixer</dt><dd id="spec-mixer">–</dd>
+    </dl>
+  </main>
+
+  <noscript><p>This demo needs JavaScript and WebAssembly.</p></noscript>
+</div>
+
+<script>
+var Module = (function () {
+  'use strict';
+
+  /* Same order as PresetId in presets.hpp; the values come from there too. */
+  var PRESETS = [
+    {
+      name: 'Console-8',
+      resolution: '256 × 240',
+      palette: '64 colors, 4 BG + 4 OBJ sub-palettes of 4',
+      channels: '2 pulse, 1 triangle, 1 noise, 1 DMC',
+      mixer: 'NES nonlinear'
+    },
+    {
+      name: 'Handheld-8',
+      resolution: '160 × 144',
+      palette: '4 shades, 1 BG + 2 OBJ sub-palettes of 4',
+      channels: '2 pulse, 1 noise',
+      mixer: 'Linear'
+    },
+    {
+      name: 'Master-8',
+      resolution: '256 × 192',
+      palette: '64 colors, 1 BG + 1 OBJ sub-palette of 16',
+      channels: '3 pulse, 1 noise',
+      mixer: 'Linear'
+    }
+  ];
+  var APP_KEYS = ['1', '2', '3', 'm', 'M', 'F5', 'F8'];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var canvas = $('canvas');
+  var presetButtons = Array.prototype.slice.call(document.querySelectorAll('[data-preset]'));
+  var running = false; /* The Wasm module has started and has not ended. */
+  var stopped = false;
+  var hintTimer = 0;
+
+  /* ---- Controls ---- */
+
+  /* Reads the app's state into the page. The app calls this whenever that state changes. */
+  function syncUI(notice) {
+    if (!running) return;
+    var index = module._mojo8_web_get_preset_index();
+    var spec = PRESETS[index];
+
+    presetButtons.forEach(function (button, i) {
+      button.disabled = false;
+      button.setAttribute('aria-pressed', String(i === index));
+    });
+    $('mute').disabled = false;
+    $('mute').textContent = module._mojo8_web_is_muted() ? 'Unmute [M]' : 'Mute [M]';
+    $('save').disabled = false;
+    $('load').disabled = !module._mojo8_web_has_saved_state();
+
+    Object.keys(spec).forEach(function (key) { $('spec-' + key).textContent = spec[key]; });
+
+    /* "STATE SAVED" -> "State saved" */
+    notice = notice || '';
+    $('notice').textContent = notice.charAt(0) + notice.slice(1).toLowerCase();
+  }
+
+  function stop(message) {
+    if (stopped) return;
+    stopped = true;
+    running = false;
+    clearInterval(hintTimer);
+    $('audio-hint').hidden = true;
+    $('notice').textContent = '';
+    document.querySelectorAll('button').forEach(function (button) { button.disabled = true; });
+    $('overlay-text').textContent = message;
+    $('overlay').classList.add('error');
+    $('overlay').hidden = false;
+  }
+
+  function onClick(element, action) {
+    element.addEventListener('click', function () { if (running) action(); });
+  }
+
+  presetButtons.forEach(function (button, i) {
+    onClick(button, function () { module._mojo8_web_select_preset(i); });
+  });
+  onClick($('mute'), function () { module._mojo8_web_toggle_mute(); });
+  onClick($('save'), function () { module._mojo8_web_save_state(); });
+  onClick($('load'), function () { module._mojo8_web_load_state(); });
+
+  /* ---- Audio unlock ---- */
+
+  function audioContext() { return module.SDL3 && module.SDL3.audioContext; }
+
+  /* The buttons unlock audio through the app; this covers the canvas and the keyboard. */
+  function unlockAudio() {
+    var context = running && audioContext();
+    if (context && context.state !== 'running') context.resume().catch(function () {});
+  }
+  document.addEventListener('click', unlockAudio);
+
+  /* Shows the hint only if the browser really holds audio back, and until it stops doing so. */
+  function watchAudio() {
+    hintTimer = setInterval(function () {
+      var context = audioContext();
+      var unlocked = !!context && context.state === 'running';
+      $('audio-hint').hidden = unlocked;
+      if (unlocked) clearInterval(hintTimer);
+    }, 500);
+  }
+
+  /* ---- Input filtering ---- */
+
+  /*
+   * SDL listens on the whole window and cancels the default action of the keys it receives. It
+   * gets only the keys the app uses, so Tab, Enter, and browser shortcuts keep working. While the
+   * app runs, F5 saves a state instead of reloading the page; Ctrl+F5 or Cmd+R still reloads.
+   */
+  function filterKey(event) {
+    var appKey = running && APP_KEYS.indexOf(event.key) >= 0;
+    if (event.type === 'keydown') {
+      appKey = appKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+      if (appKey) unlockAudio();
+    }
+    if (!appKey) {
+      event.stopImmediatePropagation();
+    } else if (event.key === 'F5' || event.key === 'F8') {
+      event.preventDefault();
+    }
+  }
+  window.addEventListener('keydown', filterKey, true);
+  window.addEventListener('keyup', filterKey, true);
+
+  /* The app has no pointer input, so scrolling over the canvas should scroll the page. */
+  ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (type) {
+    window.addEventListener(type, function (event) {
+      if (event.target === canvas) event.stopImmediatePropagation();
+    }, { capture: true, passive: true });
+  });
+
+  /* ---- App lifecycle ---- */
+
+  window.mojo8SyncUI = syncUI;
+  window.mojo8Stopped = function (failed) {
+    stop(failed ? 'The demo stopped because of an error. Reload the page to try again.'
+                : 'The demo has ended. Reload the page to start it again.');
+  };
+
+  /* Catches a script that fails to download and a crash inside the Wasm module. */
+  window.addEventListener('error', function (event) {
+    if (!running || event.error instanceof WebAssembly.RuntimeError) {
+      stop('The demo could not run. Reload the page to try again.');
+    }
+  }, true);
+
+  var module = {
+    canvas: canvas,
+    onRuntimeInitialized: function () {
+      running = true;
+      $('overlay').hidden = true;
+      syncUI();
+      watchAudio();
+    },
+    onAbort: function () {
+      stop('The demo could not run. Reload the page to try again.');
+    }
+  };
+  return module;
+})();
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
