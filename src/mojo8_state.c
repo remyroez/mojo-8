@@ -66,7 +66,7 @@ static bool mojo8_size_add_items(size_t* total, size_t count, size_t item_size) 
     return mojo8_size_mul(&count, item_size) && mojo8_size_add(total, count);
 }
 
-bool mojo8_state_compute_size(
+MOJO8_INTERNAL bool mojo8_state_compute_size(
     const mojo8_config_t* config,
     const mojo8_video_layout_t* video,
     const mojo8_audio_layout_t* audio,
@@ -392,6 +392,16 @@ static bool mojo8_get_bool(mojo8_reader_t* r) {
     return value != 0U;
 }
 
+/*
+ * Reads an enum whose values are 0..`last`. An invalid value never reaches the enum type, because
+ * converting one is undefined behavior in C++.
+ */
+static uint8_t mojo8_get_enum(mojo8_reader_t* r, uint8_t last) {
+    const uint8_t value = mojo8_get_u8(r);
+    mojo8_require(r, value <= last);
+    return value <= last ? value : (uint8_t)0U;
+}
+
 static uint16_t mojo8_get_u16(mojo8_reader_t* r) {
     const uint32_t low = mojo8_get_u8(r);
     const uint32_t high = mojo8_get_u8(r);
@@ -462,8 +472,8 @@ static void mojo8_read_video(mojo8_reader_t* r, mojo8_context_t* ctx, bool apply
     v.bg_scroll_y = mojo8_get_u32(r);
     v.sprite_offset_x = mojo8_get_i32(r);
     v.sprite_offset_y = mojo8_get_i32(r);
-    v.mirroring = (mojo8_mirroring_t)mojo8_get_u8(r);
-    v.sprite_mode = (mojo8_sprite_mode_t)mojo8_get_u8(r);
+    v.mirroring = (mojo8_mirroring_t)mojo8_get_enum(r, MOJO8_MIRROR_FOUR_SCREEN);
+    v.sprite_mode = (mojo8_sprite_mode_t)mojo8_get_enum(r, MOJO8_SPRITE_MODE_8X16);
     v.backdrop_color = mojo8_get_u8(r);
     v.bg_pattern_table = mojo8_get_u8(r);
     v.obj_pattern_table = mojo8_get_u8(r);
@@ -535,8 +545,8 @@ static void mojo8_read_pulse(mojo8_reader_t* r, mojo8_pulse_channel_t* c) {
     mojo8_pulse_params_t* p = &c->params;
     p->enabled = mojo8_get_bool(r);
     p->timer_period = mojo8_get_u16(r);
-    p->duty = (mojo8_pulse_duty_t)mojo8_get_u8(r);
-    p->pan = (mojo8_audio_pan_t)mojo8_get_u8(r);
+    p->duty = (mojo8_pulse_duty_t)mojo8_get_enum(r, MOJO8_DUTY_75);
+    p->pan = (mojo8_audio_pan_t)mojo8_get_enum(r, MOJO8_PAN_OFF);
     mojo8_read_envelope_params(r, &p->envelope);
     p->sweep.enabled = mojo8_get_bool(r);
     p->sweep.period = mojo8_get_u8(r);
@@ -566,7 +576,7 @@ static void mojo8_read_triangle(mojo8_reader_t* r, mojo8_triangle_channel_t* c) 
     mojo8_triangle_params_t* p = &c->params;
     p->enabled = mojo8_get_bool(r);
     p->timer_period = mojo8_get_u16(r);
-    p->pan = (mojo8_audio_pan_t)mojo8_get_u8(r);
+    p->pan = (mojo8_audio_pan_t)mojo8_get_enum(r, MOJO8_PAN_OFF);
     p->linear_enabled = mojo8_get_bool(r);
     p->control_flag = mojo8_get_bool(r);
     p->linear_reload = mojo8_get_u8(r);
@@ -591,8 +601,8 @@ static void mojo8_read_noise(mojo8_reader_t* r, mojo8_noise_channel_t* c) {
     mojo8_noise_params_t* p = &c->params;
     p->enabled = mojo8_get_bool(r);
     p->timer_period = mojo8_get_u16(r);
-    p->mode = (mojo8_noise_mode_t)mojo8_get_u8(r);
-    p->pan = (mojo8_audio_pan_t)mojo8_get_u8(r);
+    p->mode = (mojo8_noise_mode_t)mojo8_get_enum(r, MOJO8_NOISE_SHORT);
+    p->pan = (mojo8_audio_pan_t)mojo8_get_enum(r, MOJO8_PAN_OFF);
     mojo8_read_envelope_params(r, &p->envelope);
     p->length_enabled = mojo8_get_bool(r);
     p->length_counter = mojo8_get_u8(r);
@@ -626,9 +636,9 @@ static void mojo8_read_dmc(mojo8_reader_t* r, mojo8_dmc_channel_t* c, size_t mem
     p->sample_length = mojo8_get_size(r);
     p->loop = mojo8_get_bool(r);
     p->irq_enabled = mojo8_get_bool(r);
-    p->pan = (mojo8_audio_pan_t)mojo8_get_u8(r);
+    p->pan = (mojo8_audio_pan_t)mojo8_get_enum(r, MOJO8_PAN_OFF);
 
-    c->pan = (mojo8_audio_pan_t)mojo8_get_u8(r);
+    c->pan = (mojo8_audio_pan_t)mojo8_get_enum(r, MOJO8_PAN_OFF);
     c->timer = mojo8_get_u32(r);
     c->position = mojo8_get_size(r);
     c->bit = mojo8_get_u8(r);
@@ -749,7 +759,9 @@ static void mojo8_read_audio(mojo8_reader_t* r, mojo8_context_t* ctx, bool apply
 
 /* Returns whether the payload is valid. Writes to `ctx` only if `apply` is true. */
 static bool mojo8_read_payload(const uint8_t* payload, mojo8_context_t* ctx, bool apply) {
-    mojo8_reader_t r = {.in = payload, .ok = true};
+    mojo8_reader_t r;
+    r.in = payload;
+    r.ok = true;
     const uint64_t frame_count = mojo8_get_u64(&r);
     if (apply) {
         ctx->frame_count = frame_count;
@@ -780,7 +792,9 @@ mojo8_status_t mojo8_state_load(
         return MOJO8_ERR_BUFFER_TOO_SMALL;
     }
 
-    mojo8_reader_t header = {.in = bytes + MOJO8_STATE_MAGIC_SIZE, .ok = true};
+    mojo8_reader_t header;
+    header.in = bytes + MOJO8_STATE_MAGIC_SIZE;
+    header.ok = true;
     const uint32_t version = mojo8_get_u32(&header);
     const uint64_t total_size = mojo8_get_u64(&header);
     const uint32_t crc = mojo8_get_u32(&header);

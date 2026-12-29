@@ -13,7 +13,7 @@ static void mojo8_default_free(void* ptr, void* user_data) {
     free(ptr);
 }
 
-bool mojo8_size_mul(size_t* value, size_t factor) {
+MOJO8_INTERNAL bool mojo8_size_mul(size_t* value, size_t factor) {
     if (factor != 0U && *value > SIZE_MAX / factor) {
         return false;
     }
@@ -21,7 +21,7 @@ bool mojo8_size_mul(size_t* value, size_t factor) {
     return true;
 }
 
-bool mojo8_size_add(size_t* value, size_t amount) {
+MOJO8_INTERNAL bool mojo8_size_add(size_t* value, size_t amount) {
     if (amount > SIZE_MAX - *value) {
         return false;
     }
@@ -29,7 +29,7 @@ bool mojo8_size_add(size_t* value, size_t amount) {
     return true;
 }
 
-void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok) {
+MOJO8_INTERNAL void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok) {
     if (!*ok || size == 0U) {
         return NULL;
     }
@@ -40,7 +40,7 @@ void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* 
     return ptr;
 }
 
-void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr) {
+MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr) {
     if (ptr != NULL) {
         allocator->free(ptr, allocator->user_data);
     }

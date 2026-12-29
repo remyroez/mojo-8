@@ -48,6 +48,27 @@ jobs:
             exit 1
           fi
 
+      - name: Check that the single header is up to date
+        if: matrix.os == 'ubuntu-latest' && matrix.compiler == 'gcc'
+        run: python3 scripts/amalgamate.py --check
+
+      # The only step of this job that needs a C++ compiler; it does not build the core library.
+      - name: Compile the single header as C11 and C++
+        if: matrix.os == 'ubuntu-latest' && matrix.compiler == 'gcc'
+        run: |
+          flags=(-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -Isingle_header)
+          compile() {
+            echo "$*"
+            printf '#define MOJO8_IMPLEMENTATION\n#include "mojo8.h"\n' |
+              "$@" "${flags[@]}" -c - -o /dev/null
+          }
+          for linkage in -UMOJO8_STATIC -DMOJO8_STATIC; do
+            compile gcc -x c -std=c11 -Wstrict-prototypes "$linkage"
+            for std in 11 17 20; do
+              compile g++ -x c++ "-std=c++$std" "$linkage"
+            done
+          done
+
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: |

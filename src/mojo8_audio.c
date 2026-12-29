@@ -19,10 +19,10 @@
 #define MOJO8_LOW_PASS_HZ 14000U
 
 static const uint8_t mojo8_duty_table[4][8] = {
-    [MOJO8_DUTY_12_5] = {0U, 1U, 0U, 0U, 0U, 0U, 0U, 0U},
-    [MOJO8_DUTY_25] = {0U, 1U, 1U, 0U, 0U, 0U, 0U, 0U},
-    [MOJO8_DUTY_50] = {0U, 1U, 1U, 1U, 1U, 0U, 0U, 0U},
-    [MOJO8_DUTY_75] = {1U, 0U, 0U, 1U, 1U, 1U, 1U, 1U},
+    {0U, 1U, 0U, 0U, 0U, 0U, 0U, 0U}, /* MOJO8_DUTY_12_5 */
+    {0U, 1U, 1U, 0U, 0U, 0U, 0U, 0U}, /* MOJO8_DUTY_25 */
+    {0U, 1U, 1U, 1U, 1U, 0U, 0U, 0U}, /* MOJO8_DUTY_50 */
+    {1U, 0U, 0U, 1U, 1U, 1U, 1U, 1U}, /* MOJO8_DUTY_75 */
 };
 
 static const uint8_t mojo8_triangle_table[32] = {
@@ -155,7 +155,7 @@ static int16_t mojo8_filter_run(
 
 /* ---- Lifetime ---- */
 
-bool mojo8_audio_compute_layout(
+MOJO8_INTERNAL bool mojo8_audio_compute_layout(
     const mojo8_audio_config_t* config,
     mojo8_audio_layout_t* out_layout
 ) {
@@ -184,7 +184,7 @@ bool mojo8_audio_compute_layout(
     return ok;
 }
 
-mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx) {
+MOJO8_INTERNAL mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx) {
     const mojo8_audio_config_t* cfg = &ctx->config.audio;
     mojo8_audio_state_t* a = &ctx->audio;
     if (!mojo8_audio_compute_layout(cfg, &a->layout)) {
@@ -204,12 +204,11 @@ mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx) {
     }
 
     /* Extra channels can push the curve past 1.0; scale it down only then. */
-    const mojo8_bus_t loudest = {
-        .pulse = (uint64_t)MOJO8_MAX_VOLUME * cfg->pulse_channels,
-        .triangle = (uint64_t)MOJO8_MAX_VOLUME * cfg->triangle_channels,
-        .noise = (uint64_t)MOJO8_MAX_VOLUME * cfg->noise_channels,
-        .dmc = (uint64_t)MOJO8_AUDIO_MAX_DMC_LEVEL * cfg->dmc_channels,
-    };
+    mojo8_bus_t loudest;
+    loudest.pulse = (uint64_t)MOJO8_MAX_VOLUME * cfg->pulse_channels;
+    loudest.triangle = (uint64_t)MOJO8_MAX_VOLUME * cfg->triangle_channels;
+    loudest.noise = (uint64_t)MOJO8_MAX_VOLUME * cfg->noise_channels;
+    loudest.dmc = (uint64_t)MOJO8_AUDIO_MAX_DMC_LEVEL * cfg->dmc_channels;
     const uint64_t unity = UINT64_C(1) << MOJO8_CURVE_SHIFT;
     const uint64_t peak = mojo8_nes_curve(&loudest, 1U);
     a->nes_full_scale = peak > unity ? peak : unity;
@@ -218,7 +217,7 @@ mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx) {
     return MOJO8_OK;
 }
 
-void mojo8_audio_free_state(mojo8_context_t* ctx) {
+MOJO8_INTERNAL void mojo8_audio_free_state(mojo8_context_t* ctx) {
     mojo8_audio_state_t* a = &ctx->audio;
     const mojo8_allocator_t* al = &ctx->allocator;
     mojo8_buffer_free(al, a->dmc_memory);
@@ -233,7 +232,7 @@ void mojo8_audio_free_state(mojo8_context_t* ctx) {
     a->pulse = NULL;
 }
 
-void mojo8_audio_reset_state(mojo8_context_t* ctx) {
+MOJO8_INTERNAL void mojo8_audio_reset_state(mojo8_context_t* ctx) {
     const mojo8_audio_config_t* cfg = &ctx->config.audio;
     mojo8_audio_state_t* a = &ctx->audio;
 
@@ -305,12 +304,12 @@ uint16_t mojo8_audio_hz_to_dmc_period(uint32_t clock_hz, uint32_t rate_hz) {
 
 /* ---- Channel registers ---- */
 
-bool mojo8_pan_is_valid(mojo8_audio_pan_t pan) {
+MOJO8_INTERNAL bool mojo8_pan_is_valid(mojo8_audio_pan_t pan) {
     return pan == MOJO8_PAN_CENTER || pan == MOJO8_PAN_LEFT || pan == MOJO8_PAN_RIGHT ||
            pan == MOJO8_PAN_OFF;
 }
 
-mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params) {
+MOJO8_INTERNAL mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params) {
     if ((params->duty != MOJO8_DUTY_12_5 && params->duty != MOJO8_DUTY_25 &&
          params->duty != MOJO8_DUTY_50 && params->duty != MOJO8_DUTY_75) ||
         !mojo8_pan_is_valid(params->pan)) {
@@ -324,7 +323,7 @@ mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params) {
     return MOJO8_OK;
 }
 
-mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params) {
+MOJO8_INTERNAL mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params) {
     if (!mojo8_pan_is_valid(params->pan)) {
         return MOJO8_ERR_INVALID_ARG;
     }
@@ -335,7 +334,7 @@ mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params
     return MOJO8_OK;
 }
 
-mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params) {
+MOJO8_INTERNAL mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params) {
     if ((params->mode != MOJO8_NOISE_LONG && params->mode != MOJO8_NOISE_SHORT) ||
         !mojo8_pan_is_valid(params->pan)) {
         return MOJO8_ERR_INVALID_ARG;
@@ -346,7 +345,10 @@ mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params) {
     return MOJO8_OK;
 }
 
-mojo8_status_t mojo8_dmc_play_check(const mojo8_dmc_play_t* play, size_t memory_size) {
+MOJO8_INTERNAL mojo8_status_t mojo8_dmc_play_check(
+    const mojo8_dmc_play_t* play,
+    size_t memory_size
+) {
     if (!mojo8_pan_is_valid(play->pan)) {
         return MOJO8_ERR_INVALID_ARG;
     }

@@ -13,22 +13,34 @@ extern "C" {
 #define MOJO8_VERSION_MINOR 1
 #define MOJO8_VERSION_PATCH 0
 
-#if defined(_WIN32)
-#  if defined(MOJO8_BUILDING_SHARED)
-#    define MOJO8_API __declspec(dllexport)
-#  elif defined(MOJO8_USING_SHARED)
-#    define MOJO8_API __declspec(dllimport)
+/*
+ * Linkage of the public functions. Define MOJO8_STATIC to compile the implementation into a single
+ * translation unit without exporting anything, or MOJO8_API to supply your own specifiers.
+ */
+#ifndef MOJO8_API
+#  if defined(MOJO8_STATIC)
+#    if defined(__GNUC__) || defined(__clang__)
+#      define MOJO8_API __attribute__((unused)) static
+#    else
+#      define MOJO8_API static
+#    endif
+#  elif defined(_WIN32)
+#    if defined(MOJO8_BUILDING_SHARED)
+#      define MOJO8_API __declspec(dllexport)
+#    elif defined(MOJO8_USING_SHARED)
+#      define MOJO8_API __declspec(dllimport)
+#    else
+#      define MOJO8_API
+#    endif
+#  elif defined(__GNUC__) || defined(__clang__)
+#    if defined(MOJO8_BUILDING_SHARED)
+#      define MOJO8_API __attribute__((visibility("default")))
+#    else
+#      define MOJO8_API
+#    endif
 #  else
 #    define MOJO8_API
 #  endif
-#elif defined(__GNUC__) || defined(__clang__)
-#  if defined(MOJO8_BUILDING_SHARED)
-#    define MOJO8_API __attribute__((visibility("default")))
-#  else
-#    define MOJO8_API
-#  endif
-#else
-#  define MOJO8_API
 #endif
 
 typedef enum mojo8_status {

@@ -7,10 +7,10 @@
 
 /* Physical nametable for each logical quadrant (top-left, top-right, bottom-left, bottom-right). */
 static const uint8_t mojo8_mirroring_map[4][4] = {
-    [MOJO8_MIRROR_HORIZONTAL] = {0U, 0U, 1U, 1U},
-    [MOJO8_MIRROR_VERTICAL] = {0U, 1U, 0U, 1U},
-    [MOJO8_MIRROR_SINGLE] = {0U, 0U, 0U, 0U},
-    [MOJO8_MIRROR_FOUR_SCREEN] = {0U, 1U, 2U, 3U},
+    {0U, 0U, 1U, 1U}, /* MOJO8_MIRROR_HORIZONTAL */
+    {0U, 1U, 0U, 1U}, /* MOJO8_MIRROR_VERTICAL */
+    {0U, 0U, 0U, 0U}, /* MOJO8_MIRROR_SINGLE */
+    {0U, 1U, 2U, 3U}, /* MOJO8_MIRROR_FOUR_SCREEN */
 };
 
 /* ---- VRAM layout and lifetime ---- */
@@ -19,7 +19,7 @@ static uint16_t mojo8_div_ceil(uint16_t value, uint8_t divisor) {
     return (uint16_t)(((uint32_t)value + divisor - 1U) / divisor);
 }
 
-bool mojo8_video_compute_layout(
+MOJO8_INTERNAL bool mojo8_video_compute_layout(
     const mojo8_video_config_t* config,
     mojo8_video_layout_t* out_layout
 ) {
@@ -62,7 +62,7 @@ bool mojo8_video_compute_layout(
     return ok;
 }
 
-mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx) {
+MOJO8_INTERNAL mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx) {
     mojo8_video_state_t* v = &ctx->video;
     if (!mojo8_video_compute_layout(&ctx->config.video, &v->layout)) {
         return MOJO8_ERR_INVALID_CONFIG;
@@ -83,7 +83,7 @@ mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx) {
     return MOJO8_OK;
 }
 
-void mojo8_video_free_state(mojo8_context_t* ctx) {
+MOJO8_INTERNAL void mojo8_video_free_state(mojo8_context_t* ctx) {
     mojo8_video_state_t* v = &ctx->video;
     const mojo8_allocator_t* a = &ctx->allocator;
     mojo8_buffer_free(a, v->sprites);
@@ -100,7 +100,7 @@ void mojo8_video_free_state(mojo8_context_t* ctx) {
     v->patterns = NULL;
 }
 
-void mojo8_video_reset_state(mojo8_context_t* ctx) {
+MOJO8_INTERNAL void mojo8_video_reset_state(mojo8_context_t* ctx) {
     mojo8_video_state_t* v = &ctx->video;
 
     memset(v->patterns, 0, v->layout.patterns_size);
@@ -122,8 +122,10 @@ void mojo8_video_reset_state(mojo8_context_t* ctx) {
     v->backdrop_color = 0U;
     v->bg_pattern_table = 0U;
     v->obj_pattern_table = 0U;
-    v->mask = (mojo8_video_mask_t){.show_bg = true, .show_sprites = true};
-    v->status = (mojo8_video_status_t){.sprite_0_hit = false, .sprite_overflow = false};
+    memset(&v->mask, 0, sizeof(v->mask));
+    v->mask.show_bg = true;
+    v->mask.show_sprites = true;
+    memset(&v->status, 0, sizeof(v->status));
 }
 
 /* ---- Queries ---- */
@@ -169,7 +171,7 @@ mojo8_status_t mojo8_video_get_nametable_size(
 
 /* ---- Pattern tables ---- */
 
-bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit) {
+MOJO8_INTERNAL bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit) {
     for (size_t i = 0; i < count; ++i) {
         if (values[i] >= limit) {
             return false;
@@ -281,7 +283,10 @@ mojo8_status_t mojo8_video_set_bg_pattern_table(mojo8_context_t* ctx, uint8_t ta
     return MOJO8_OK;
 }
 
-mojo8_status_t mojo8_mirroring_check(const mojo8_video_config_t* cfg, mojo8_mirroring_t mirroring) {
+MOJO8_INTERNAL mojo8_status_t mojo8_mirroring_check(
+    const mojo8_video_config_t* cfg,
+    mojo8_mirroring_t mirroring
+) {
     uint8_t required = 0U;
     switch (mirroring) {
     case MOJO8_MIRROR_HORIZONTAL:
@@ -449,7 +454,10 @@ mojo8_status_t mojo8_video_set_sprite_offset(
     return MOJO8_OK;
 }
 
-mojo8_status_t mojo8_sprite_check(const mojo8_video_config_t* cfg, const mojo8_sprite_t* sprite) {
+MOJO8_INTERNAL mojo8_status_t mojo8_sprite_check(
+    const mojo8_video_config_t* cfg,
+    const mojo8_sprite_t* sprite
+) {
     if ((sprite->flags & ~MOJO8_SPRITE_FLAGS_ALL) != 0) {
         return MOJO8_ERR_INVALID_ARG;
     }
@@ -483,7 +491,9 @@ mojo8_status_t mojo8_video_clear_sprites(mojo8_context_t* ctx) {
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
-    const mojo8_sprite_t hidden = {.y = MOJO8_SPRITE_HIDDEN_Y};
+    mojo8_sprite_t hidden;
+    memset(&hidden, 0, sizeof(hidden));
+    hidden.y = MOJO8_SPRITE_HIDDEN_Y;
     for (uint16_t i = 0; i < ctx->config.video.max_sprites; ++i) {
         ctx->video.sprites[i] = hidden;
     }
@@ -709,7 +719,7 @@ mojo8_status_t mojo8_video_render(
     }
 
     ctx->video.rendering = true;
-    ctx->video.status = (mojo8_video_status_t){.sprite_0_hit = false, .sprite_overflow = false};
+    memset(&ctx->video.status, 0, sizeof(ctx->video.status));
 
     mojo8_line_t bg_line;
     mojo8_sprite_line_t sprite_line;

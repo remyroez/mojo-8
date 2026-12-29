@@ -1,0 +1,2 @@
+# scripts/amalgamate.py --check compares this file byte for byte.
+single_header/mojo8.h text eol=lf linguist-generated

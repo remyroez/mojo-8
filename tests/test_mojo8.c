@@ -1,4 +1,8 @@
-#include "mojo8/mojo8.h"
+#ifdef MOJO8_USE_SINGLE_HEADER
+#  include "mojo8.h"
+#else
+#  include "mojo8/mojo8.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>

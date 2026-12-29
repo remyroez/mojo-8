@@ -19,6 +19,8 @@
 4. **Build & Test Discipline**
    * Use the Nix Flake dev shell (`direnv` / `nix develop`) rather than installing libraries globally via Homebrew.
    * Keep `debug` and `sanitize` (ASan/UBSan) CMake presets passing with `-Werror` and `ctest`.
+   * Whenever `include/mojo8/` or `src/` changes, regenerate `single_header/mojo8.h` with `python3 scripts/amalgamate.py` and verify it with `python3 scripts/amalgamate.py --check` (CI runs the check). Never edit the generated file by hand.
+   * The single header must also compile as C++11/17/20, so keep `src/` free of C-only constructs (compound literals, designated initializers, implicit `void*` conversions) and mark every function declared in `src/mojo8_internal.h` with `MOJO8_INTERNAL`.
 
 ## Common Commands
 
@@ -32,6 +34,10 @@ ctest --preset debug
 cmake --preset sanitize
 cmake --build --preset sanitize
 ctest --preset sanitize
+
+# Regenerate and verify the single-header distribution
+python3 scripts/amalgamate.py
+python3 scripts/amalgamate.py --check
 
 # Verify pure C11 core builds without C++ or SDL3
 cmake -B build/core-only -G Ninja -DMOJO8_BUILD_EXAMPLES=OFF -DMOJO8_BUILD_TESTS=ON -DMOJO8_WARNINGS_AS_ERRORS=ON

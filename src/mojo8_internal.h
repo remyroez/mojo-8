@@ -3,6 +3,11 @@
 
 #include "mojo8/mojo8.h"
 
+/* Marks functions shared between the source files. The single-header build makes them static. */
+#ifndef MOJO8_INTERNAL
+#  define MOJO8_INTERNAL
+#endif
+
 /* Largest supported width and height; also sizes the renderer's scanline buffers. */
 #define MOJO8_MAX_SCREEN_DIMENSION 1024U
 
@@ -163,51 +168,60 @@ struct mojo8_context {
 };
 
 /* Multiply or increase `*value`, returning false (and leaving it unchanged) on size_t overflow. */
-bool mojo8_size_mul(size_t* value, size_t factor);
-bool mojo8_size_add(size_t* value, size_t amount);
+MOJO8_INTERNAL bool mojo8_size_mul(size_t* value, size_t factor);
+MOJO8_INTERNAL bool mojo8_size_add(size_t* value, size_t amount);
 
 /* Allocates `size` bytes. A size of 0 succeeds with NULL. Does nothing once `*ok` is false. */
-void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok);
-void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr);
+MOJO8_INTERNAL void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok);
+MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr);
 
 /* Computes VRAM sizes for an otherwise valid config. Returns false if a size overflows size_t. */
-bool mojo8_video_compute_layout(
+MOJO8_INTERNAL bool mojo8_video_compute_layout(
     const mojo8_video_config_t* config,
     mojo8_video_layout_t* out_layout
 );
 
 /* Allocates VRAM with `ctx->allocator`; on failure everything it allocated is freed again. */
-mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx);
-void mojo8_video_free_state(mojo8_context_t* ctx);
-void mojo8_video_reset_state(mojo8_context_t* ctx);
+MOJO8_INTERNAL mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx);
+MOJO8_INTERNAL void mojo8_video_free_state(mojo8_context_t* ctx);
+MOJO8_INTERNAL void mojo8_video_reset_state(mojo8_context_t* ctx);
 
 /*
  * The rules for stored values, shared by the setters and mojo8_state_load(). The *_check()
  * functions return the status that the matching setter reports.
  */
-bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit);
-mojo8_status_t mojo8_mirroring_check(const mojo8_video_config_t* cfg, mojo8_mirroring_t mirroring);
-mojo8_status_t mojo8_sprite_check(const mojo8_video_config_t* cfg, const mojo8_sprite_t* sprite);
+MOJO8_INTERNAL bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit);
+MOJO8_INTERNAL mojo8_status_t mojo8_mirroring_check(
+    const mojo8_video_config_t* cfg,
+    mojo8_mirroring_t mirroring
+);
+MOJO8_INTERNAL mojo8_status_t mojo8_sprite_check(
+    const mojo8_video_config_t* cfg,
+    const mojo8_sprite_t* sprite
+);
 
-bool mojo8_pan_is_valid(mojo8_audio_pan_t pan);
-mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params);
-mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params);
-mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params);
-mojo8_status_t mojo8_dmc_play_check(const mojo8_dmc_play_t* play, size_t memory_size);
+MOJO8_INTERNAL bool mojo8_pan_is_valid(mojo8_audio_pan_t pan);
+MOJO8_INTERNAL mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params);
+MOJO8_INTERNAL mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params);
+MOJO8_INTERNAL mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params);
+MOJO8_INTERNAL mojo8_status_t mojo8_dmc_play_check(
+    const mojo8_dmc_play_t* play,
+    size_t memory_size
+);
 
 /* Computes allocation sizes. Returns false if they (or their sum) overflow size_t. */
-bool mojo8_audio_compute_layout(
+MOJO8_INTERNAL bool mojo8_audio_compute_layout(
     const mojo8_audio_config_t* config,
     mojo8_audio_layout_t* out_layout
 );
 
 /* Allocates channels and DMC RAM; on failure everything it allocated is freed again. */
-mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx);
-void mojo8_audio_free_state(mojo8_context_t* ctx);
-void mojo8_audio_reset_state(mojo8_context_t* ctx);
+MOJO8_INTERNAL mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx);
+MOJO8_INTERNAL void mojo8_audio_free_state(mojo8_context_t* ctx);
+MOJO8_INTERNAL void mojo8_audio_reset_state(mojo8_context_t* ctx);
 
 /* Computes the serialized state size. Returns false if it overflows size_t. */
-bool mojo8_state_compute_size(
+MOJO8_INTERNAL bool mojo8_state_compute_size(
     const mojo8_config_t* config,
     const mojo8_video_layout_t* video,
     const mojo8_audio_layout_t* audio,

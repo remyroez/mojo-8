@@ -23,6 +23,8 @@
 mojo-8/
 ├── include/mojo8/          # Public C11 headers (<mojo8/mojo8.h>)
 ├── src/                    # Pure C11 core library implementation
+├── single_header/mojo8.h   # Generated single-header distribution (do not edit)
+├── scripts/amalgamate.py   # Generates single_header/mojo8.h from include/ and src/
 ├── examples/
 │   ├── common/             # Shared by the hosts: presets, master palettes, demo scene, demo song
 │   ├── sdl3_sandbox/       # C++20 + SDL3 host sample (native and web)
@@ -85,6 +87,30 @@ See [`examples/sdl3_sandbox/README.md`](examples/sdl3_sandbox/README.md) for its
 ```
 
 See [`examples/libretro_sandbox/README.md`](examples/libretro_sandbox/README.md) for other platforms, installation, controls, and save states.
+
+## Single-Header Distribution
+
+[`single_header/mojo8.h`](single_header/mojo8.h) contains the whole library, license included. Copy it into any C11 or C++11 (or later) project, include it wherever you need the API, and define `MOJO8_IMPLEMENTATION` in exactly **one** `.c` or `.cpp` file:
+
+```c
+#define MOJO8_IMPLEMENTATION
+#include "mojo8.h"
+```
+
+To keep every function private to that file, also define `MOJO8_STATIC` there, before the first include of `mojo8.h`:
+
+```c
+#define MOJO8_STATIC
+#define MOJO8_IMPLEMENTATION
+#include "mojo8.h"
+```
+
+The file is generated. After changing `include/mojo8/` or `src/`, regenerate it with Python 3 (no packages needed):
+
+```bash
+python3 scripts/amalgamate.py          # Write single_header/mojo8.h
+python3 scripts/amalgamate.py --check  # Exit with 1 if it is out of date (also run by CI)
+```
 
 ## License
 
