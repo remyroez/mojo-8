@@ -5,9 +5,7 @@ A small C++20 + SDL3 host that shows how to put MOJO-8 on screen and through the
 * **Configuration**: fills a `mojo8_config_t` from one of its own presets and passes it to `mojo8_create()`.
 * **Presets and master palettes**: defined in [`presets.hpp`](presets.hpp), along with the target frame rate. They are samples to copy and adapt, not part of the MOJO-8 API.
 * **Video**: the demo scene writes VRAM and registers, then `mojo8_video_render()` writes a `uint8_t` palette-index framebuffer. The host looks up each index in its master palette and uploads the result as an `XRGB8888` SDL texture.
-* **Audio**: `mojo8_audio_render()` writes `int16_t` PCM, which the host queues on an `SDL_AudioStream`.
-
-The sound is a short pulse-channel arpeggio.
+* **Audio**: `mojo8_audio_render()` writes `int16_t` PCM, which the host queues on an `SDL_AudioStream`. On every display refresh, the host tops the queue up to four 1/60 s ticks (about 67 ms), rendering at most four ticks at a time. This absorbs refresh rates somewhat below 60 Hz and short hitches, but the sound gaps if a refresh takes longer than the queued audio lasts.
 
 ## The Demo Scene
 
@@ -19,6 +17,20 @@ Every pixel comes from the real MOJO-8 PPU. The scene in [`demo_scene.hpp`](demo
 * **Palette animation**: stars twinkle by rewriting one palette entry (Console-8 and Master-8).
 * **Sprites**: the robot runs in front of the background, the ghost passes behind pipes and bushes (`BEHIND_BG`), and the ghost, slimes, and gem are built from mirrored tiles (`FLIP_H` / `FLIP_V`).
 * **Per-scanline sprite limit**: the coin row has four more sprites than fit on a line, so some always drop out. The OAM order rotates, which moves the gap along the row. `OVF` in the status bar shows the sprite overflow flag.
+
+## The Demo Song
+
+The sequencer in [`demo_audio.hpp`](demo_audio.hpp) only writes APU registers and DMC sample RAM. It advances with the audio it renders, so the tempo does not depend on the display's refresh rate. One eight-bar song adapts to each preset:
+
+| Part | Console-8 | Handheld-8 | Master-8 |
+| :--- | :--- | :--- | :--- |
+| Melody | Pulse 0, hardware envelope | Pulse 0, hardware envelope | Pulse 0, volume written every tick |
+| Harmony | Pulse 1 | Pulse 1, moving between left and right | Pulse 2, fast chord arpeggio |
+| Bass | Triangle, gated by the linear counter | None | Pulse 1 |
+| Snare and hi-hat | Noise, long and short mode | Noise, long and short mode | Noise, long and short mode |
+| Kick and tom | DMC samples | Low-pitched noise | Low-pitched noise |
+
+The host synthesizes the kick and tom at startup, encodes them as 1-bit DPCM, and uploads them to the DMC RAM.
 
 ## Build & Run
 
@@ -56,10 +68,12 @@ See the [root README](../../README.md#quick-start) for building without Nix.
 | Sprites (Total / Line) | `64 / 8` | `40 / 10` | `64 / 8` |
 | Sprite Offset (X, Y) | `(0, +1)` | `(-8, -16)` | `(0, +1)` |
 | Target FPS | 60 | 60 | 60 |
-| Audio Channels | 2 Pulse, 1 Triangle, 1 Noise, 1 DPCM | 2 Pulse, 1 Wave, 1 Noise | 3 Pulse, 1 Noise |
-| Channel DAC | 4-bit | 4-bit | 4-bit |
+| APU Clock | 1789773 Hz | 4194304 Hz | 3579545 Hz |
+| Audio Channels | 2 Pulse, 1 Triangle, 1 Noise, 1 DMC | 2 Pulse, 1 Noise | 3 Pulse, 1 Noise |
+| DMC RAM | 4096 bytes | None | None |
+| Mixer | NES nonlinear | Linear | Linear |
+| Frame Sequencer | 4-step (240 Hz) | 4-step (240 Hz) | Off |
+| Output Filter | On | On | On |
 | Audio Output | 44100 Hz stereo | 44100 Hz stereo | 44100 Hz stereo |
 
-The sprite offset and mirroring mode are registers rather than `mojo8_config_t` fields, so the host applies them after `mojo8_create()`. See the [video specification](../../docs/video-spec.md) for what each video parameter does.
-
-MOJO-8 currently synthesizes only the pulse channels; the remaining audio channels are on the [roadmap](../../docs/architecture.md#6-development-roadmap).
+The sprite offset and mirroring mode are registers rather than `mojo8_config_t` fields, so the host applies them after `mojo8_create()`. See the [video specification](../../docs/video-spec.md) and the [audio specification](../../docs/audio-spec.md) for what each parameter does.

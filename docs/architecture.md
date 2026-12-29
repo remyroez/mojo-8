@@ -19,7 +19,7 @@ Many modern fantasy consoles and retro-styled engines either:
 | **No Hidden Global State** | All mutable hardware state lives inside an opaque `mojo8_context_t`. Multiple independent instances can coexist safely (essential for unit tests, split-screen, and deterministic rollback/serialization). |
 | **Host-Agnostic I/O** | MOJO-8 never touches windows, OS audio devices, filesystems, or threads. Callers pull 8-bit palette indices (`uint8_t`) and `int16_t` PCM frames. Master palettes, RGB conversion, and frame pacing belong to the host. |
 | **Deterministic Timing** | Frame stepping and audio phase accumulation use deterministic integer math so libretro cores, replays, and automated tests produce bit-identical results across platforms. |
-| **Config-Driven Constraints** | Every limit (resolution, tile size, attribute granularity, palette layout, OAM & scanline sprite limits, audio channels) is configured via `mojo8_config_t`. The core bundles no presets. |
+| **Config-Driven Constraints** | Every limit (resolution, tile size, attribute granularity, palette layout, OAM & scanline sprite limits, audio clock, channels, mixer) is configured via `mojo8_config_t`. The core bundles no presets. |
 
 ## 3. Hardware Configuration
 
@@ -28,7 +28,7 @@ Many modern fantasy consoles and retro-styled engines either:
 | Member | Constraints |
 | :--- | :--- |
 | `video` (`mojo8_video_config_t`) | Resolution, tile size, attribute cell size, palette size (up to 256), BG/OBJ sub-palettes, pattern tables, nametables (1–4), sprites total / per scanline, optional raster callbacks |
-| `audio` (`mojo8_audio_config_t`) | Sample rate, output channels, pulse / triangle / noise / wave / DPCM channel counts, DAC bits |
+| `audio` (`mojo8_audio_config_t`) | Sample rate, APU clock, output channels, pulse / triangle / noise / DMC channel counts, DMC sample RAM, mixer, frame sequencer mode, output filter, optional DMC finish callback |
 | `allocator` (`mojo8_allocator_t`) | Optional custom allocator (set both callbacks or neither) |
 
 Hardware presets and master palettes live in hosts and samples, not in the core. See [`examples/sdl3_sandbox/README.md`](../examples/sdl3_sandbox/README.md) for three sample presets.
@@ -39,27 +39,33 @@ The PPU renders one scanline at a time from VRAM owned by the context: pattern t
 
 [`docs/video-spec.md`](video-spec.md) is the authoritative specification of the data model, rendering rules, and status flags.
 
-## 5. Host Integration Model
+## 5. Audio Pipeline
+
+The APU simulates every channel cycle by cycle from the configured clock, averages the levels over each PCM frame, and mixes them per output bus. The frame sequencer clocks envelopes, sweeps, and length / linear counters. Channel state and DMC sample RAM are allocated in `mojo8_create()`, and the whole path uses integer math only. Hosts write channel parameters through `mojo8_audio_*` functions, including from the `on_dmc_finish` callback to chain samples.
+
+[`docs/audio-spec.md`](audio-spec.md) is the authoritative specification of the channels, mixers, filter, and timing.
+
+## 6. Host Integration Model
 
 ### SDL3 Host (`examples/sdl3_sandbox/`)
 1. Fill a `mojo8_config_t` (the sandbox uses its own presets) and create a `mojo8_context_t` with `mojo8_create()`.
 2. Allocate a `uint8_t` index buffer and an `XRGB8888` `SDL_Texture` (`SDL_TEXTUREACCESS_STREAMING`, `SDL_SCALEMODE_NEAREST`) matching `mojo8_video_get_size()`.
-3. Upload pattern tiles, palettes, and nametables, and set registers such as mirroring and the sprite offset.
+3. Upload pattern tiles, palettes, nametables, and DMC samples, and set registers such as mirroring and the sprite offset.
 4. Open an `SDL_AudioStream` (`SDL_AUDIO_S16`) matching `config.audio.sample_rate` and `config.audio.output_channels`.
-5. Each frame: `mojo8_step_frame()` → update game/engine state → write MOJO-8 registers, VRAM, and OAM → `mojo8_video_render()` → convert indices to `XRGB8888` with the host master palette → `mojo8_audio_render()`.
+5. Each frame: `mojo8_step_frame()` → update game/engine state → write MOJO-8 registers, VRAM, and OAM → `mojo8_video_render()` → convert indices to `XRGB8888` with the host master palette → `mojo8_audio_render()` until enough PCM is queued.
 
 ### libretro Core (Planned Host)
 * `retro_get_system_av_info`: `width`, `height`, and `sample_rate` come from `mojo8_config_t`; the frame rate comes from the host.
 * `retro_run`: steps game logic + `mojo8_step_frame()`, renders palette indices, converts them with the host master palette (to `XRGB8888` or `RGB565`) for `video_cb`, renders PCM to `audio_batch_cb`.
-* `retro_serialize` / `retro_unserialize`: planned snapshot of `mojo8_context_t` state. VRAM buffers are flat arrays that contain no pointers, so they can be copied as they are.
+* `retro_serialize` / `retro_unserialize`: planned snapshot of `mojo8_context_t` state. VRAM, channel state, and DMC RAM are flat arrays that contain no pointers, so they can be copied as they are.
 
-## 6. Development Roadmap
+## 7. Development Roadmap
 
 1. **Phase 0 — Foundation (Done)**
    * Pure C11 build, Nix Flake reproducibility, `mojo8_config_t` validation, palette-index output, deterministic integer pulse synthesizer, SDL3 sandbox, CTest suite.
 2. **Phase 1 — Authentic Tile & Sprite Video Pipeline (Done)**
    * Uncompressed pattern tables, nametables with four mirroring modes and hardware scrolling, block (attribute) tables, BG/OBJ palettes with transparent index 0, OAM evaluation with per-scanline limit and overflow flag, 8×8 / 8×16 sprites, sprite 0 hit, and scanline callbacks. See the [video specification](video-spec.md).
-3. **Phase 2 — Authentic 8-bit Audio Pipeline (APU/PSG, Next)**
-   * Pulse (duty, envelope, sweep, length counter), Triangle (4-bit 32-step waveform), Noise (15-bit LFSR with metallic/short mode), Wave table / DPCM channels, authentic non-linear hardware mixer curve & low-pass/high-pass filtering.
-4. **Phase 3 — Ecosystem & Integration**
+3. **Phase 2 — Authentic 8-bit Audio Pipeline (APU/PSG, Done)**
+   * Any number of Pulse (duty, envelope, sweep, length counter), Triangle (32-step, linear counter), Noise (15-bit LFSR with long and short modes), and DMC (1-bit DPCM) channels, 4-step / 5-step frame sequencer, NES nonlinear and linear mixers, per-channel panning, and high-pass / low-pass filtering. See the [audio specification](audio-spec.md).
+4. **Phase 3 — Ecosystem & Integration (Next)**
    * State serialization API (save states / rewind), C ABI stability checks, libretro reference sample.

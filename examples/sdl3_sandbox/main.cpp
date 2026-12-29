@@ -1,3 +1,4 @@
+#include "demo_audio.hpp"
 #include "demo_scene.hpp"
 #include "presets.hpp"
 
@@ -6,7 +7,6 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -34,7 +34,9 @@ struct SandboxHost {
     SDL_AudioStream* audio_stream = nullptr;
     std::vector<uint8_t> index_buffer; /* Palette indices rendered by MOJO-8. */
     std::vector<uint32_t> framebuffer; /* XRGB8888 pixels converted by the host. */
+    std::vector<int16_t> audio_buffer; /* PCM for one song tick. */
     sandbox::DemoScene scene;
+    sandbox::ChiptunePlayer music;
     uint16_t width = 0;
     uint16_t height = 0;
     SandboxPreset active_preset{};
@@ -68,6 +70,11 @@ struct SandboxHost {
 
         if (!scene.load(ctx.get(), preset_id, active_preset)) {
             std::fprintf(stderr, "Failed to load the demo scene for %s\n", active_preset.name);
+            return false;
+        }
+
+        if (!music.load(ctx.get())) {
+            std::fprintf(stderr, "Failed to load the demo song for %s\n", active_preset.name);
             return false;
         }
 
@@ -113,9 +120,50 @@ struct SandboxHost {
             std::fprintf(stderr, "SDL_OpenAudioDeviceStream failed: %s\n", SDL_GetError());
             return false;
         }
-        SDL_ResumeAudioStreamDevice(audio_stream);
+        if (!SDL_ResumeAudioStreamDevice(audio_stream)) {
+            std::fprintf(stderr, "SDL_ResumeAudioStreamDevice failed: %s\n", SDL_GetError());
+            return false;
+        }
 
         update_title(window);
+        return true;
+    }
+
+    /*
+     * Tops up the SDL audio queue. The song advances with the audio it renders, not with the
+     * display. Each call renders at most a full queue (4 ticks, about 67 ms), so sound keeps up
+     * with displays somewhat below 60 Hz but gaps if a video frame takes longer than the queue.
+     * Returns false if audio can no longer be rendered or queued.
+     */
+    bool pump_audio() {
+        constexpr int k_queued_ticks = 4;
+
+        const mojo8_audio_config_t& audio = active_preset.config.audio;
+        const size_t frames_per_tick = static_cast<size_t>(audio.sample_rate) *
+                                       active_preset.target_fps_den / active_preset.target_fps_num;
+        audio_buffer.resize(frames_per_tick * audio.output_channels);
+        const int tick_bytes = static_cast<int>(audio_buffer.size() * sizeof(int16_t));
+        const int target_bytes = tick_bytes * k_queued_ticks;
+
+        for (int tick = 0; tick < k_queued_ticks; ++tick) {
+            const int queued_bytes = SDL_GetAudioStreamQueued(audio_stream);
+            if (queued_bytes < 0) {
+                std::fprintf(stderr, "SDL_GetAudioStreamQueued failed: %s\n", SDL_GetError());
+                return false;
+            }
+            if (queued_bytes >= target_bytes) {
+                break;
+            }
+            music.tick(ctx.get());
+            if (mojo8_audio_render(ctx.get(), audio_buffer.data(), frames_per_tick) != MOJO8_OK) {
+                std::fprintf(stderr, "mojo8_audio_render failed\n");
+                return false;
+            }
+            if (!SDL_PutAudioStreamData(audio_stream, audio_buffer.data(), tick_bytes)) {
+                std::fprintf(stderr, "SDL_PutAudioStreamData failed: %s\n", SDL_GetError());
+                return false;
+            }
+        }
         return true;
     }
 
@@ -139,28 +187,6 @@ struct SandboxHost {
         SDL_SetWindowTitle(window, title.c_str());
     }
 };
-
-void update_demo_chiptune(mojo8_context_t* ctx) {
-    /* Simple C-major 8-bit arpeggio demonstrating duty-cycle pulse synthesis. */
-    static constexpr std::array<uint32_t, 8> k_lead_hz = {
-        262U, 330U, 392U, 523U, 392U, 330U, 294U, 392U
-    };
-    static constexpr std::array<uint32_t, 4> k_bass_hz = {
-        131U, 131U, 147U, 196U
-    };
-
-    const uint64_t frame = mojo8_get_frame_count(ctx);
-    const size_t step = static_cast<size_t>((frame / 10U) % k_lead_hz.size());
-    const size_t bass_step = static_cast<size_t>((frame / 20U) % k_bass_hz.size());
-
-    const mojo8_config_t* config = mojo8_get_config(ctx);
-    if (config->audio.pulse_channels >= 1U) {
-        mojo8_audio_set_pulse(ctx, 0U, k_lead_hz[step], MOJO8_DUTY_25, 6U);
-    }
-    if (config->audio.pulse_channels >= 2U) {
-        mojo8_audio_set_pulse(ctx, 1U, k_bass_hz[bass_step], MOJO8_DUTY_50, 4U);
-    }
-}
 
 }  // namespace
 
@@ -195,12 +221,19 @@ int main() {
         return 1;
     }
 
-    std::vector<int16_t> audio_buf;
     bool running = true;
+    int exit_code = 0;
+    /* A failed switch leaves the host without usable media, so it ends the program. */
+    const auto switch_preset = [&](PresetId preset_id) {
+        if (!host.load_preset(window, renderer, preset_id)) {
+            running = false;
+            exit_code = 1;
+        }
+    };
 
     while (running) {
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        while (running && SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
@@ -209,19 +242,13 @@ int main() {
                     running = false;
                     break;
                 case SDLK_1:
-                    if (!host.load_preset(window, renderer, PresetId::Console8)) {
-                        running = false;
-                    }
+                    switch_preset(PresetId::Console8);
                     break;
                 case SDLK_2:
-                    if (!host.load_preset(window, renderer, PresetId::Handheld8)) {
-                        running = false;
-                    }
+                    switch_preset(PresetId::Handheld8);
                     break;
                 case SDLK_3:
-                    if (!host.load_preset(window, renderer, PresetId::Master8)) {
-                        running = false;
-                    }
+                    switch_preset(PresetId::Master8);
                     break;
                 case SDLK_M:
                     host.muted = !host.muted;
@@ -234,14 +261,11 @@ int main() {
             }
         }
 
-        /* Also covers a failed preset switch, which leaves the host without usable media. */
         if (!running) {
             break;
         }
 
         mojo8_step_frame(host.ctx.get());
-        update_demo_chiptune(host.ctx.get());
-
         host.scene.update(host.ctx.get());
 
         /* MOJO-8 renders palette indices; the host turns them into RGB. */
@@ -250,25 +274,9 @@ int main() {
         const size_t pitch = static_cast<size_t>(host.width) * sizeof(uint32_t);
         SDL_UpdateTexture(host.texture, nullptr, host.framebuffer.data(), static_cast<int>(pitch));
 
-        /* Keep ~3 frames of PCM audio queued in the SDL3 audio stream. */
-        const mojo8_audio_config_t& audio = host.active_preset.config.audio;
-        const size_t frames_per_tick =
-            static_cast<size_t>(audio.sample_rate) *
-            static_cast<size_t>(host.active_preset.target_fps_den) /
-            static_cast<size_t>(host.active_preset.target_fps_num);
-        const size_t channels = static_cast<size_t>(audio.output_channels);
-        const int target_bytes =
-            static_cast<int>(frames_per_tick * channels * sizeof(int16_t) * 3U);
-
-        if (SDL_GetAudioStreamQueued(host.audio_stream) < target_bytes) {
-            audio_buf.resize(frames_per_tick * channels);
-            if (mojo8_audio_render(host.ctx.get(), audio_buf.data(), frames_per_tick) == MOJO8_OK) {
-                SDL_PutAudioStreamData(
-                    host.audio_stream,
-                    audio_buf.data(),
-                    static_cast<int>(audio_buf.size() * sizeof(int16_t))
-                );
-            }
+        if (!host.pump_audio()) {
+            exit_code = 1;
+            break;
         }
 
         SDL_SetRenderDrawColor(renderer, 12, 12, 16, 255);
@@ -281,5 +289,5 @@ int main() {
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    return 0;
+    return exit_code;
 }

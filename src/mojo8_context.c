@@ -13,6 +13,31 @@ static void mojo8_default_free(void* ptr, void* user_data) {
     free(ptr);
 }
 
+bool mojo8_size_mul(size_t* value, size_t factor) {
+    if (factor != 0U && *value > SIZE_MAX / factor) {
+        return false;
+    }
+    *value *= factor;
+    return true;
+}
+
+void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok) {
+    if (!*ok || size == 0U) {
+        return NULL;
+    }
+    void* ptr = allocator->alloc(size, allocator->user_data);
+    if (ptr == NULL) {
+        *ok = false;
+    }
+    return ptr;
+}
+
+void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr) {
+    if (ptr != NULL) {
+        allocator->free(ptr, allocator->user_data);
+    }
+}
+
 const char* mojo8_version_string(void) {
     return "0.1.0";
 }
@@ -62,16 +87,26 @@ mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
 
-    if (a->sample_rate < 8000U || a->sample_rate > 192000U) {
+    if (a->sample_rate < MOJO8_AUDIO_MIN_SAMPLE_RATE ||
+        a->sample_rate > MOJO8_AUDIO_MAX_SAMPLE_RATE) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (a->clock_hz < a->sample_rate || a->clock_hz > MOJO8_AUDIO_MAX_CLOCK_HZ) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
     if (a->output_channels != 1U && a->output_channels != 2U) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
-    if (a->pulse_channels > MOJO8_MAX_PULSE_CHANNELS) {
+    if (a->mixer != MOJO8_AUDIO_MIXER_NES_NONLINEAR && a->mixer != MOJO8_AUDIO_MIXER_LINEAR) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
-    if (a->dac_bits == 0U || a->dac_bits > 16U) {
+    if (a->frame_seq_mode != MOJO8_AUDIO_FRAME_SEQ_OFF &&
+        a->frame_seq_mode != MOJO8_AUDIO_FRAME_SEQ_4_STEP &&
+        a->frame_seq_mode != MOJO8_AUDIO_FRAME_SEQ_5_STEP) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    mojo8_audio_layout_t audio_layout;
+    if (!mojo8_audio_compute_layout(a, &audio_layout)) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
 
@@ -119,6 +154,12 @@ mojo8_status_t mojo8_create(
         alloc.free(ctx, alloc.user_data);
         return status;
     }
+    status = mojo8_audio_alloc_state(ctx);
+    if (status != MOJO8_OK) {
+        mojo8_video_free_state(ctx);
+        alloc.free(ctx, alloc.user_data);
+        return status;
+    }
 
     mojo8_video_reset_state(ctx);
     mojo8_audio_reset_state(ctx);
@@ -131,6 +172,7 @@ void mojo8_destroy(mojo8_context_t* ctx) {
     if (ctx == NULL) {
         return;
     }
+    mojo8_audio_free_state(ctx);
     mojo8_video_free_state(ctx);
     mojo8_free_fn free_fn = ctx->allocator.free;
     void* user_data = ctx->allocator.user_data;
@@ -138,8 +180,8 @@ void mojo8_destroy(mojo8_context_t* ctx) {
 }
 
 mojo8_status_t mojo8_reset(mojo8_context_t* ctx) {
-    /* A reset from a render callback would clear the status flags latched for this frame. */
-    if (ctx == NULL || ctx->video.rendering) {
+    /* A reset from a render callback would clear state that the renderer is still using. */
+    if (ctx == NULL || ctx->video.rendering || ctx->audio.rendering) {
         return MOJO8_ERR_INVALID_ARG;
     }
     ctx->frame_count = 0U;

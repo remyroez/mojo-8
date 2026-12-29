@@ -25,8 +25,11 @@ static mojo8_config_t make_config(uint16_t width, uint16_t height, uint16_t colo
             .max_sprites = 64U, .max_sprites_per_scanline = 8U,
         },
         .audio = {
-            .sample_rate = 44100U, .output_channels = 2U, .pulse_channels = 2U,
-            .triangle_channels = 1U, .noise_channels = 1U, .dpcm_channels = 1U, .dac_bits = 4U,
+            .sample_rate = 44100U, .clock_hz = 1789773U, .output_channels = 2U,
+            .pulse_channels = 2U, .triangle_channels = 1U, .noise_channels = 1U,
+            .dmc_channels = 1U, .dmc_memory_bytes = 4096U,
+            .mixer = MOJO8_AUDIO_MIXER_NES_NONLINEAR,
+            .frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_4_STEP, .enable_filter = true,
         },
     };
 }
@@ -102,19 +105,22 @@ static void test_validation(void) {
     CHECK_INVALID(audio.sample_rate, 192001U);
     CHECK_INVALID(audio.output_channels, 0U);
     CHECK_INVALID(audio.output_channels, 3U);
-    CHECK_INVALID(audio.pulse_channels, MOJO8_MAX_PULSE_CHANNELS + 1U);
-    CHECK_INVALID(audio.dac_bits, 0U);
-    CHECK_INVALID(audio.dac_bits, 17U);
+    CHECK_INVALID(audio.clock_hz, 0U);
+    CHECK_INVALID(audio.clock_hz, 44099U);
+    CHECK_INVALID(audio.clock_hz, 50000001U);
+    CHECK_INVALID(audio.mixer, (mojo8_audio_mixer_t)2);
+    CHECK_INVALID(audio.frame_seq_mode, (mojo8_audio_frame_seq_mode_t)3);
+    CHECK_INVALID(audio.dmc_memory_bytes, SIZE_MAX);
 #undef CHECK_INVALID
 
     cfg = make_config(1024U, 1024U, 256U);
     cfg.audio.sample_rate = 8000U;
     cfg.audio.pulse_channels = 0U;
-    cfg.audio.dac_bits = 1U;
+    cfg.audio.clock_hz = cfg.audio.sample_rate;
     CHECK(mojo8_config_validate(&cfg) == MOJO8_OK);
     cfg.audio.sample_rate = 192000U;
-    cfg.audio.pulse_channels = MOJO8_MAX_PULSE_CHANNELS;
-    cfg.audio.dac_bits = 16U;
+    cfg.audio.clock_hz = 50000000U;
+    cfg.audio.pulse_channels = UINT8_MAX;
     CHECK(mojo8_config_validate(&cfg) == MOJO8_OK);
 
     /* The largest possible pattern allocation overflows 32-bit size_t only.
@@ -155,7 +161,8 @@ static void test_lifecycle(void) {
     cfg.video.width = 256U;
     ctx = create_context(&cfg);
     const size_t steps = log.allocations;
-    CHECK(steps == 7U && log.active_allocs == steps && log.frees == 0U);
+    /* Context, six VRAM buffers, four channel arrays and DMC sample RAM. */
+    CHECK(steps == 1U + 6U + 4U + 1U && log.active_allocs == steps && log.frees == 0U);
 
     /* Compare fields individually because structure padding is unspecified. */
     const mojo8_config_t* saved = mojo8_get_config(ctx);
@@ -180,13 +187,18 @@ static void test_lifecycle(void) {
     CHECK_FIELD(video.max_sprites);
     CHECK_FIELD(video.max_sprites_per_scanline);
     CHECK_FIELD(audio.sample_rate);
+    CHECK_FIELD(audio.clock_hz);
     CHECK_FIELD(audio.output_channels);
     CHECK_FIELD(audio.pulse_channels);
     CHECK_FIELD(audio.triangle_channels);
     CHECK_FIELD(audio.noise_channels);
-    CHECK_FIELD(audio.wave_channels);
-    CHECK_FIELD(audio.dpcm_channels);
-    CHECK_FIELD(audio.dac_bits);
+    CHECK_FIELD(audio.dmc_channels);
+    CHECK_FIELD(audio.dmc_memory_bytes);
+    CHECK_FIELD(audio.mixer);
+    CHECK_FIELD(audio.frame_seq_mode);
+    CHECK_FIELD(audio.enable_filter);
+    CHECK_FIELD(audio.on_dmc_finish);
+    CHECK_FIELD(audio.callback_user_data);
     CHECK_FIELD(allocator.alloc);
     CHECK_FIELD(allocator.free);
     CHECK_FIELD(allocator.user_data);
@@ -201,6 +213,8 @@ static void test_lifecycle(void) {
     CHECK(mojo8_get_frame_count(ctx) == 0U);
     uint8_t frame[256 * 240];
     CHECK(mojo8_video_render(ctx, frame, 256U) == MOJO8_OK);
+    int16_t pcm[512];
+    CHECK(mojo8_audio_render(ctx, pcm, 256U) == MOJO8_OK);
     CHECK(log.allocations == steps && log.frees == 0U);
     mojo8_destroy(ctx);
     CHECK(log.frees == steps && log.active_allocs == 0U);
@@ -315,8 +329,10 @@ static void test_video_configs(void) {
     cfg.video.max_sprites = 40U;
     cfg.video.max_sprites_per_scanline = 10U;
     cfg.audio.triangle_channels = 0U;
-    cfg.audio.dpcm_channels = 0U;
-    cfg.audio.wave_channels = 1U;
+    cfg.audio.dmc_channels = 0U;
+    cfg.audio.dmc_memory_bytes = 0U;
+    cfg.audio.clock_hz = 4194304U;
+    cfg.audio.mixer = MOJO8_AUDIO_MIXER_LINEAR;
     test_video(cfg);
 
     cfg.video.width = 256U;
@@ -327,7 +343,8 @@ static void test_video_configs(void) {
     cfg.video.tiles_per_pattern_table = 512U;
     cfg.video.max_sprites = 64U;
     cfg.video.max_sprites_per_scanline = 8U;
-    cfg.audio.wave_channels = 0U;
+    cfg.audio.clock_hz = 3579545U;
+    cfg.audio.frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_OFF;
     cfg.audio.pulse_channels = 3U;
     test_video(cfg);
 }
@@ -340,10 +357,16 @@ static void test_minimal(void) {
         .palette_size = 1U, .colors_per_palette = 1U, .bg_palette_count = 1U,
         .pattern_table_count = 1U, .tiles_per_pattern_table = 1U, .nametable_count = 1U,
     };
+    cfg.audio = (mojo8_audio_config_t){
+        .sample_rate = 8000U, .clock_hz = 8000U, .output_channels = 1U,
+        .mixer = MOJO8_AUDIO_MIXER_LINEAR,
+    };
     allocation_log_t log = {.fail_at = SIZE_MAX};
     cfg.allocator = (mojo8_allocator_t){test_alloc, test_free, &log};
     mojo8_context_t* ctx = create_context(&cfg);
     CHECK(log.allocations == 5U);
+    int16_t sample = 1;
+    CHECK(mojo8_audio_render(ctx, &sample, 1U) == MOJO8_OK && sample == 0);
     uint8_t pixel = 0U;
     const mojo8_sprite_t sprite = {0};
     CHECK(mojo8_video_set_pattern_tile(ctx, 0U, 0U, &pixel, 1U) == MOJO8_OK);
@@ -1019,12 +1042,806 @@ static void test_fine_scroll(void) {
     mojo8_destroy(ctx);
 }
 
+/* Raw, mono output with one sample per APU cycle and 160 cycles per sequencer
+ * step. This makes edges and DAC levels observable through the public API. */
+enum { SEQ_TICK = 160 };
+
+static mojo8_config_t raw_config(uint8_t pulses, uint8_t triangles, uint8_t noises, uint8_t dmcs) {
+    mojo8_config_t cfg = make_config(8U, 8U, 4U);
+    cfg.audio = (mojo8_audio_config_t){
+        .sample_rate = 38400U, .clock_hz = 38400U, .output_channels = 1U,
+        .pulse_channels = pulses, .triangle_channels = triangles, .noise_channels = noises,
+        .dmc_channels = dmcs, .dmc_memory_bytes = dmcs == 0U ? 0U : 2U,
+        .mixer = MOJO8_AUDIO_MIXER_LINEAR, .frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_4_STEP,
+    };
+    return cfg;
+}
+
+static int16_t scaled(uint32_t level, uint32_t maximum) {
+    return (int16_t)((32767U * level + maximum / 2U) / maximum);
+}
+
+#define check_constant(ctx, frames, expected) check_constant_at(ctx, frames, expected, __LINE__)
+
+static void check_constant_at(mojo8_context_t* ctx, size_t frames, int16_t expected, int line) {
+    int16_t pcm[256];
+    CHECK(mojo8_get_config(ctx)->audio.output_channels == 1U);
+    size_t offset = 0U;
+    while (frames > 0U) {
+        const size_t count = frames > 256U ? 256U : frames;
+        CHECK(mojo8_audio_render(ctx, pcm, count) == MOJO8_OK);
+        for (size_t i = 0U; i < count; ++i) {
+            if (pcm[i] != expected) {
+                fprintf(stderr, "FAIL: %s:%d: sample %zu was %d, expected %d\n",
+                        __FILE__, line, offset + i, (int)pcm[i], (int)expected);
+                exit(EXIT_FAILURE);
+            }
+        }
+        frames -= count;
+        offset += count;
+    }
+}
+
+static mojo8_pulse_params_t pulse(uint16_t period, mojo8_pulse_duty_t duty) {
+    return (mojo8_pulse_params_t){
+        .enabled = true, .timer_period = period, .duty = duty,
+        .envelope = {.constant_volume = true, .volume_or_period = 15U},
+    };
+}
+
+static void test_periods(void) {
+    const uint32_t clock_hz = 1789773U;
+    CHECK(mojo8_audio_mhz_to_pulse_period(clock_hz, 440000U) == 253U);
+    CHECK(mojo8_audio_mhz_to_triangle_period(clock_hz, 440000U) == 126U);
+    CHECK(mojo8_audio_hz_to_noise_period(clock_hz, 18000U) == 99U);
+    CHECK(mojo8_audio_hz_to_dmc_period(clock_hz, 33144U) == 54U);
+    /* Halfway cases round up, including before subtracting the tone offset. */
+    CHECK(mojo8_audio_mhz_to_pulse_period(168U, 1000U) == 10U);
+    CHECK(mojo8_audio_mhz_to_triangle_period(336U, 1000U) == 10U);
+    CHECK(mojo8_audio_hz_to_noise_period(21U, 2U) == 11U);
+    CHECK(mojo8_audio_hz_to_dmc_period(21U, 2U) == 11U);
+    CHECK(mojo8_audio_mhz_to_pulse_period(UINT32_MAX, UINT32_MAX) == 62U);
+    CHECK(mojo8_audio_mhz_to_triangle_period(UINT32_MAX, UINT32_MAX) == 30U);
+    for (uint32_t rate = 0U; rate <= 1U; ++rate) {
+        CHECK(mojo8_audio_mhz_to_pulse_period(clock_hz, rate) == 2047U);
+        CHECK(mojo8_audio_mhz_to_triangle_period(clock_hz, rate) == 2047U);
+        CHECK(mojo8_audio_hz_to_noise_period(clock_hz, rate) == UINT16_MAX);
+        CHECK(mojo8_audio_hz_to_dmc_period(clock_hz, rate) == UINT16_MAX);
+    }
+    const uint32_t clocks[] = {0U, clock_hz};
+    for (size_t i = 0U; i < 2U; ++i) {
+        CHECK(mojo8_audio_mhz_to_pulse_period(clocks[i], UINT32_MAX) == 0U);
+        CHECK(mojo8_audio_mhz_to_triangle_period(clocks[i], UINT32_MAX) == 0U);
+        CHECK(mojo8_audio_hz_to_noise_period(clocks[i], UINT32_MAX) == 1U);
+        CHECK(mojo8_audio_hz_to_dmc_period(clocks[i], UINT32_MAX) == 1U);
+    }
+}
+
+static void test_channel_validation(void) {
+    const mojo8_config_t cfg = raw_config(1U, 1U, 1U, 1U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_pulse_params_t p = pulse(2047U, MOJO8_DUTY_75);
+    CHECK(mojo8_audio_set_pulse(NULL, 0U, &p) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_set_pulse(ctx, 1U, &p) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    p.enabled = false;
+    p.duty = (mojo8_pulse_duty_t)4;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_ERR_INVALID_ARG);
+    p.duty = MOJO8_DUTY_50;
+    p.pan = (mojo8_audio_pan_t)4;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_ERR_INVALID_ARG);
+    p.pan = MOJO8_PAN_CENTER;
+    p.timer_period = 2048U;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_ERR_OUT_OF_RANGE);
+    p.timer_period = 2047U;
+    p.envelope.volume_or_period = 16U;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_ERR_OUT_OF_RANGE);
+    p.envelope.volume_or_period = 15U;
+    p.sweep.period = 8U;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_ERR_OUT_OF_RANGE);
+    p.sweep.period = 7U;
+    p.sweep.shift = 8U;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_ERR_OUT_OF_RANGE);
+    check_constant(ctx, 1U, scaled(1U, 4U)); /* Failed writes did not disable the pulse. */
+
+    mojo8_triangle_params_t t = {.enabled = true, .timer_period = 2047U};
+    CHECK(mojo8_audio_set_triangle(NULL, 0U, &t) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_set_triangle(ctx, 1U, &t) == MOJO8_ERR_OUT_OF_RANGE);
+    t.pan = (mojo8_audio_pan_t)4;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_ERR_INVALID_ARG);
+    t.pan = MOJO8_PAN_RIGHT;
+    t.timer_period = 2048U;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_ERR_OUT_OF_RANGE);
+    t.timer_period = 2047U;
+    t.linear_reload = 128U;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_ERR_OUT_OF_RANGE);
+
+    mojo8_noise_params_t n = {.timer_period = 1U};
+    CHECK(mojo8_audio_set_noise(NULL, 0U, &n) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_set_noise(ctx, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_set_noise(ctx, 1U, &n) == MOJO8_ERR_OUT_OF_RANGE);
+    n.mode = (mojo8_noise_mode_t)2;
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_ERR_INVALID_ARG);
+    n.mode = MOJO8_NOISE_SHORT;
+    n.pan = (mojo8_audio_pan_t)4;
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_ERR_INVALID_ARG);
+    n.pan = MOJO8_PAN_LEFT;
+    n.timer_period = 0U;
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_ERR_OUT_OF_RANGE);
+    n.timer_period = 1U;
+    n.envelope.volume_or_period = 16U;
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_ERR_OUT_OF_RANGE);
+    mojo8_destroy(ctx);
+}
+
+static void test_pulse(void) {
+    const mojo8_config_t cfg = raw_config(1U, 0U, 0U, 0U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    /* Bits in chronological order, least significant first. Each lasts 20 cycles. */
+    const unsigned masks[] = {0x02U, 0x06U, 0x1EU, 0xF9U};
+    for (unsigned duty = 0U; duty < 4U; ++duty) {
+        const mojo8_pulse_params_t p = pulse(9U, (mojo8_pulse_duty_t)duty);
+        CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+        for (unsigned step = 0U; step < 8U; ++step) {
+            check_constant(ctx, 20U, (masks[duty] & (1U << step)) ? INT16_MAX : 0);
+        }
+    }
+    mojo8_pulse_params_t p = pulse(7U, MOJO8_DUTY_75);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 128U, 0);
+    p = pulse(9U, MOJO8_DUTY_50);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 20U, 0);
+    check_constant(ctx, 7U, INT16_MAX);
+    p.reset_phase = true;
+    p.timer_period = 8U;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 13U, 0); /* Remaining timer survives a phase reset and pitch change. */
+    check_constant(ctx, 72U, INT16_MAX);
+    check_constant(ctx, 1U, 0);
+
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    p = pulse(1024U, MOJO8_DUTY_75);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 1U, INT16_MAX);
+    p.sweep.enabled = true; /* shift 0 gives target 2048. */
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 1U, 0);
+    p.timer_period = 2047U;
+    p.sweep.shift = 1U;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 1U, 0);
+    p.sweep.enabled = false;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 1U, INT16_MAX);
+    mojo8_destroy(ctx);
+}
+
+static void test_sweep(bool negate, bool ones_complement, size_t step_cycles) {
+    const mojo8_config_t cfg = raw_config(1U, 0U, 0U, 0U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_pulse_params_t p = pulse(19U, MOJO8_DUTY_12_5);
+    p.sweep = (mojo8_audio_sweep_t){
+        .enabled = true, .shift = 1U, .period = 7U, .reload = true,
+        .negate = negate, .ones_complement = ones_complement,
+    };
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    /* First half frame coincides with the end of one complete waveform. */
+    check_constant(ctx, 40U, 0);
+    check_constant(ctx, 40U, INT16_MAX);
+    check_constant(ctx, 240U, 0);
+    for (unsigned i = 0U; i < 3U; ++i) {
+        check_constant(ctx, step_cycles, 0);
+        check_constant(ctx, step_cycles, INT16_MAX);
+        check_constant(ctx, step_cycles * 6U, 0);
+    }
+    mojo8_destroy(ctx);
+}
+
+static void test_sequencer(mojo8_audio_frame_seq_mode_t mode) {
+    mojo8_config_t cfg = raw_config(1U, 0U, 0U, 0U);
+    cfg.audio.frame_seq_mode = mode;
+    mojo8_context_t* ctx = create_context(&cfg);
+    /* Hold the duty high for 4096 cycles. Each entry is one 1/240 s interval,
+     * with a restart requested in interval 22, before the last clock. */
+    static const uint8_t levels[][24] = {
+        [MOJO8_AUDIO_FRAME_SEQ_OFF] = {0},
+        [MOJO8_AUDIO_FRAME_SEQ_4_STEP] = {
+            0, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 15,
+        },
+        [MOJO8_AUDIO_FRAME_SEQ_5_STEP] = {
+            0, 15, 14, 13, 13, 12, 11, 10, 9, 9, 8, 7, 6, 5, 5, 4, 3, 2, 1, 1, 0, 15, 14, 15,
+        },
+    };
+    mojo8_pulse_params_t p = pulse(2047U, MOJO8_DUTY_75);
+    p.envelope = (mojo8_audio_envelope_t){.restart = true, .loop = true};
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    for (unsigned tick = 0U; tick < 24U; ++tick) {
+        if (tick == 22U) {
+            p.envelope.loop = false;
+            CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+        }
+        check_constant(ctx, SEQ_TICK, scaled(levels[mode][tick], 15U));
+    }
+
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    p = pulse(2047U, MOJO8_DUTY_75);
+    p.length_enabled = true;
+    p.length_counter = 2U;
+    p.reload_length = true;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    const size_t ticks = mode == MOJO8_AUDIO_FRAME_SEQ_4_STEP ? 4U : 5U;
+    check_constant(ctx, ticks * SEQ_TICK, INT16_MAX);
+    check_constant(ctx, SEQ_TICK, mode == MOJO8_AUDIO_FRAME_SEQ_OFF ? INT16_MAX : 0);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, 1U, INT16_MAX);
+    p.enabled = false;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    p.enabled = true;
+    p.reload_length = false;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    check_constant(ctx, SEQ_TICK, 0);
+    mojo8_destroy(ctx);
+}
+
+static void test_sequencer_off(void) {
+    mojo8_config_t cfg = raw_config(1U, 1U, 0U, 0U);
+    cfg.audio.frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_OFF;
+    mojo8_context_t* ctx = create_context(&cfg);
+    const mojo8_triangle_params_t t = {
+        .enabled = true, .timer_period = 2U, .linear_enabled = true,
+        .linear_reload = 127U, .reload_linear = true,
+    };
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    mojo8_pulse_params_t p = pulse(9U, MOJO8_DUTY_12_5);
+    p.sweep = (mojo8_audio_sweep_t){.enabled = true, .shift = 1U};
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    for (unsigned i = 0U; i < 10U; ++i) {
+        check_constant(ctx, 20U, 0);
+        check_constant(ctx, 20U, scaled(1U, 2U));
+        check_constant(ctx, 120U, 0);
+    }
+    mojo8_destroy(ctx);
+}
+
+static void check_triangle(mojo8_context_t* ctx, size_t cycles) {
+    int16_t pcm[640];
+    CHECK(cycles <= 640U);
+    CHECK(mojo8_audio_render(ctx, pcm, cycles) == MOJO8_OK);
+    for (size_t i = 0U; i < cycles; ++i) {
+        const uint32_t step = (uint32_t)(i / 3U) % 32U;
+        CHECK(pcm[i] == scaled(step < 16U ? step : 31U - step, 15U));
+    }
+}
+
+static void test_triangle(void) {
+    const mojo8_config_t cfg = raw_config(0U, 1U, 0U, 0U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_triangle_params_t t = {.enabled = true, .timer_period = 2U};
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_triangle(ctx, 96U + 22U);
+    t.timer_period = 1U;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_constant(ctx, 100U, scaled(7U, 15U));
+    t.enabled = false;
+    t.timer_period = 2U;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_constant(ctx, 100U, scaled(7U, 15U));
+    t.enabled = true;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_constant(ctx, 2U, scaled(7U, 15U));
+    check_constant(ctx, 3U, scaled(8U, 15U));
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    check_constant(ctx, SEQ_TICK, 0);
+
+    t.linear_enabled = true;
+    t.linear_reload = 1U;
+    t.reload_linear = true;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_constant(ctx, SEQ_TICK, 0);
+    check_triangle(ctx, SEQ_TICK);
+    check_constant(ctx, 2U * SEQ_TICK, scaled(10U, 15U)); /* Step 53, then linear expires. */
+
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    t.linear_enabled = false;
+    t.reload_linear = false;
+    t.length_enabled = true;
+    t.reload_length = true;
+    t.length_counter = 1U;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_triangle(ctx, 2U * SEQ_TICK);
+    check_constant(ctx, SEQ_TICK, scaled(10U, 15U)); /* Step 106, then length expires. */
+
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    t.control_flag = true; /* Hold length at 1 and keep reloading linear. */
+    t.linear_enabled = true;
+    t.reload_linear = true;
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    check_constant(ctx, SEQ_TICK, 0);
+    check_triangle(ctx, 4U * SEQ_TICK);
+    mojo8_destroy(ctx);
+}
+
+static void test_noise_sequence(mojo8_noise_mode_t mode, size_t period, size_t tap) {
+    const mojo8_config_t cfg = raw_config(0U, 0U, 1U, 0U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_noise_params_t n = {
+        .enabled = true, .timer_period = 1U, .mode = mode,
+        .envelope = {.constant_volume = true, .volume_or_period = 15U},
+    };
+    check_constant(ctx, 37U, 0); /* No shift before the first write. */
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_OK);
+    int16_t pcm[32767 + 93];
+    CHECK(mojo8_audio_render(ctx, pcm, period + 93U) == MOJO8_OK);
+    /* The first 15 bits are the seed, then bit i+15 is bit i XOR bit i+tap.
+     * Recover bits from the PCM (a set bit silences the DAC). */
+    CHECK(pcm[0] == 0);
+    for (size_t i = 1U; i < period + 93U; ++i) {
+        const bool bit = i >= 15U && ((pcm[i - 15U] == 0) != (pcm[i - 15U + tap] == 0));
+        CHECK(pcm[i] == (bit ? 0 : INT16_MAX));
+        if (i < period && bit) {
+            CHECK(memcmp(pcm, pcm + i, 15U * sizeof(*pcm)) != 0);
+        }
+    }
+    CHECK(memcmp(pcm, pcm + period, 93U * sizeof(*pcm)) == 0);
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    n.timer_period = 37U;
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_OK);
+    check_constant(ctx, 37U, 0);
+    check_constant(ctx, 14U * 37U, INT16_MAX);
+    check_constant(ctx, 37U, 0);
+    mojo8_destroy(ctx);
+}
+
+static void test_noise_envelope(void) {
+    const mojo8_config_t cfg = raw_config(0U, 0U, 1U, 0U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_noise_params_t n = {
+        .enabled = true, .timer_period = SEQ_TICK,
+        .envelope = {.restart = true, .volume_or_period = 1U},
+        .length_enabled = true, .length_counter = 2U, .reload_length = true,
+    };
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_OK);
+    check_constant(ctx, SEQ_TICK, 0);
+    check_constant(ctx, 2U * SEQ_TICK, INT16_MAX);
+    check_constant(ctx, SEQ_TICK, scaled(14U, 15U));
+    check_constant(ctx, 2U * SEQ_TICK, 0);
+    mojo8_destroy(ctx);
+}
+
+static void test_dmc(void) {
+    const mojo8_config_t cfg = raw_config(0U, 0U, 0U, 1U);
+    mojo8_context_t* ctx = create_context(&cfg);
+    const uint8_t data[] = {0xFFU, 0x13U};
+    CHECK(mojo8_audio_dmc_write_memory(NULL, 0U, data, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 2U, NULL, 0U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, data, 2U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 1U, data, 2U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, SIZE_MAX, data, 2U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 1U, data, SIZE_MAX) == MOJO8_ERR_OUT_OF_RANGE);
+
+    CHECK(!mojo8_audio_dmc_is_active(NULL, 0U));
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 1U));
+    CHECK(mojo8_audio_dmc_stop(NULL, 0U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_stop(ctx, 1U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_set_level(NULL, 0U, 0U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_set_level(ctx, 1U, 0U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_set_pan(NULL, 0U, MOJO8_PAN_LEFT) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_set_pan(ctx, 1U, MOJO8_PAN_LEFT) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_set_pan(ctx, 0U, (mojo8_audio_pan_t)4) == MOJO8_ERR_INVALID_ARG);
+    for (uint8_t level = 0U; level <= 127U; ++level) {
+        CHECK(mojo8_audio_dmc_set_level(ctx, 0U, level) == MOJO8_OK);
+        check_constant(ctx, 1U, scaled(level, 127U));
+    }
+    CHECK(mojo8_audio_dmc_set_level(ctx, 0U, 128U) == MOJO8_ERR_OUT_OF_RANGE);
+    check_constant(ctx, 1U, INT16_MAX);
+
+    mojo8_dmc_play_t play = {.timer_period = 3U, .sample_offset = 1U, .sample_length = 1U};
+    CHECK(mojo8_audio_dmc_start(NULL, 0U, &play) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_set_level(ctx, 0U, 64U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+    play.pan = (mojo8_audio_pan_t)4;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_INVALID_ARG);
+    play.pan = MOJO8_PAN_CENTER;
+    play.timer_period = 0U;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+    play.timer_period = 1U;
+    play.sample_length = 0U;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+    play.sample_length = 2U;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+    play.sample_length = SIZE_MAX;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+    play.sample_offset = SIZE_MAX;
+    play.sample_length = 1U;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+
+    /* The failed writes and starts leave byte 0x13 and its three-cycle divider intact. */
+    const uint8_t levels[] = {64U, 66U, 68U, 66U, 64U, 66U, 64U, 62U};
+    for (size_t i = 0U; i < 8U; ++i) {
+        CHECK(mojo8_audio_dmc_is_active(ctx, 0U));
+        check_constant(ctx, 3U, scaled(levels[i], 127U));
+    }
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 0U));
+    check_constant(ctx, 8U, scaled(60U, 127U));
+
+    /* Byte zero is already latched when RAM changes, byte one is fetched later. */
+    play.sample_offset = 0U;
+    play.sample_length = 2U;
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+    check_constant(ctx, 1U, scaled(60U, 127U));
+    const uint8_t zeros[] = {0U, 0U};
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, zeros, 2U) == MOJO8_OK);
+    for (unsigned i = 1U; i <= 16U; ++i) {
+        check_constant(ctx, 1U, scaled(60U + 2U * (i <= 8U ? i : 16U - i), 127U));
+    }
+
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, data, 1U) == MOJO8_OK);
+    play.sample_length = 1U;
+    for (uint8_t parity = 0U; parity <= 1U; ++parity) {
+        play.sample_offset = 0U;
+        CHECK(mojo8_audio_dmc_set_level(ctx, 0U, (uint8_t)(122U + parity)) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+        check_constant(ctx, 1U, scaled(122U + parity, 127U));
+        check_constant(ctx, 1U, scaled(124U + parity, 127U));
+        check_constant(ctx, 8U, scaled(126U + parity, 127U));
+        play.sample_offset = 1U;
+        CHECK(mojo8_audio_dmc_set_level(ctx, 0U, (uint8_t)(4U + parity)) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+        check_constant(ctx, 1U, scaled(4U + parity, 127U));
+        check_constant(ctx, 1U, scaled(2U + parity, 127U));
+        check_constant(ctx, 8U, scaled(parity, 127U));
+    }
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    play.sample_offset = 0U; /* Reset erased 0xFF. */
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+    check_constant(ctx, 9U, 0);
+    mojo8_destroy(ctx);
+}
+
+typedef struct {
+    mojo8_context_t* owner;
+    unsigned calls;
+    uint8_t order[4];
+    bool chain;
+    bool cancel_next;
+} finish_log_t;
+
+static void dmc_finish(mojo8_context_t* ctx, uint8_t ch, void* user_data) {
+    finish_log_t* log = user_data;
+    CHECK(log != NULL && log->owner == ctx && log->calls < 4U);
+    CHECK(!mojo8_audio_dmc_is_active(ctx, ch));
+    log->order[log->calls++] = ch;
+    int16_t nested[2] = {123, 456};
+    CHECK(mojo8_audio_render(ctx, nested, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(nested[0] == 123 && nested[1] == 456);
+    CHECK(mojo8_reset(ctx) == MOJO8_ERR_INVALID_ARG);
+    if (log->chain && log->calls == 1U) {
+        const mojo8_dmc_play_t next = {
+            .timer_period = 1U, .sample_length = 1U, .sample_offset = 1U, .irq_enabled = true,
+        };
+        CHECK(mojo8_audio_dmc_start(ctx, ch, &next) == MOJO8_OK);
+    }
+    if (log->cancel_next && ch == 0U) {
+        CHECK(mojo8_audio_dmc_stop(ctx, 1U) == MOJO8_OK);
+    }
+}
+
+static void test_dmc_finish(void) {
+    mojo8_config_t cfg = raw_config(0U, 0U, 0U, 2U);
+    finish_log_t log = {.chain = true};
+    cfg.audio.on_dmc_finish = dmc_finish;
+    cfg.audio.callback_user_data = &log;
+    mojo8_context_t* ctx = create_context(&cfg);
+    log.owner = ctx;
+    const uint8_t data[] = {0xFFU, 0x00U};
+    mojo8_dmc_play_t play = {.timer_period = 1U, .sample_length = 1U, .irq_enabled = true};
+    CHECK(mojo8_step_frame(ctx) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, data, 2U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
+    for (unsigned i = 0U; i < 16U; ++i) {
+        CHECK(log.calls == i / 8U && mojo8_audio_dmc_is_active(ctx, 1U));
+        check_constant(ctx, 1U, scaled(2U * (i < 8U ? i : 16U - i), 254U));
+    }
+    CHECK(log.calls == 2U && log.order[0] == 1U && log.order[1] == 1U);
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 1U));
+    CHECK(mojo8_get_frame_count(ctx) == 1U);
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+
+    log = (finish_log_t){.owner = ctx};
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, data, 2U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
+    check_constant(ctx, 1U, 0);
+    CHECK(mojo8_audio_dmc_stop(ctx, 1U) == MOJO8_OK);
+    check_constant(ctx, 16U, scaled(2U, 254U));
+    CHECK(log.calls == 0U);
+    CHECK(mojo8_audio_dmc_set_level(ctx, 1U, 0U) == MOJO8_OK);
+    play.loop = true;
+    CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
+    for (unsigned i = 0U; i < 63U; ++i) {
+        check_constant(ctx, 1U, scaled(2U * i, 254U));
+    }
+    check_constant(ctx, 1024U, scaled(126U, 254U));
+    CHECK(mojo8_audio_dmc_is_active(ctx, 1U));
+    CHECK(mojo8_audio_dmc_stop(ctx, 1U) == MOJO8_OK);
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 1U));
+    check_constant(ctx, 16U, scaled(126U, 254U));
+    play.loop = false;
+    play.irq_enabled = false;
+    CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
+    check_constant(ctx, 8U, scaled(126U, 254U));
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 1U) && log.calls == 0U);
+
+    play.irq_enabled = true;
+    for (unsigned pass = 0U; pass < 2U; ++pass) {
+        log.cancel_next = pass == 1U;
+        CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+        int16_t pcm[8];
+        CHECK(mojo8_audio_render(ctx, pcm, 8U) == MOJO8_OK);
+        CHECK(log.calls == 2U + pass);
+    }
+    CHECK(log.order[0] == 0U && log.order[1] == 1U && log.order[2] == 0U);
+    mojo8_destroy(ctx);
+
+    /* Both callbacks occur in one PCM frame. The DAC ramp 0,2,...,16,...,2 averages 8. */
+    cfg.audio.clock_hz *= 16U;
+    ctx = create_context(&cfg);
+    log = (finish_log_t){.owner = ctx, .chain = true};
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, data, 2U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
+    check_constant(ctx, 1U, scaled(8U, 254U));
+    CHECK(log.calls == 2U && !mojo8_audio_dmc_is_active(ctx, 1U));
+    check_constant(ctx, 1U, 0);
+    mojo8_destroy(ctx);
+}
+
+static void change_mute_on_finish(mojo8_context_t* ctx, uint8_t ch, void* user_data) {
+    const bool muted = *(const bool*)user_data;
+    CHECK(ch == 0U && !mojo8_audio_dmc_is_active(ctx, ch));
+    CHECK(mojo8_audio_is_muted(ctx) != muted);
+    CHECK(mojo8_audio_set_muted(ctx, muted) == MOJO8_OK);
+}
+
+static void test_dmc_mute(bool mute_on_finish, uint32_t cycles_per_frame) {
+    mojo8_config_t cfg = raw_config(0U, 0U, 0U, 1U);
+    cfg.audio.sample_rate = 9600U;
+    cfg.audio.clock_hz = cfg.audio.sample_rate * cycles_per_frame;
+    cfg.audio.on_dmc_finish = change_mute_on_finish;
+    cfg.audio.callback_user_data = &mute_on_finish;
+    const mojo8_dmc_play_t play = {.timer_period = 1U, .sample_length = 1U, .irq_enabled = true};
+
+    /* A zero byte drops the DAC from 64 to 48 on cycle 8. That cycle ends frame 8
+     * at 9600 Hz, or falls inside frame 3 at 28800 Hz (levels 52, 50, 48). */
+    enum { frames = 10 };
+    const uint8_t single[frames] = {64, 62, 60, 58, 56, 54, 52, 50, 48, 48};
+    const uint8_t triple[frames] = {62, 56, 50, 48, 48, 48, 48, 48, 48, 48};
+    const uint8_t* levels = cycles_per_frame == 1U ? single : triple;
+    const size_t callback_frame = cycles_per_frame == 1U ? 8U : 3U;
+    int16_t whole[frames], split[frames];
+    for (unsigned pass = 0U; pass < 2U; ++pass) {
+        mojo8_context_t* ctx = create_context(&cfg);
+        CHECK(mojo8_audio_set_muted(ctx, !mute_on_finish) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_set_level(ctx, 0U, 64U) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+        if (pass == 0U) {
+            CHECK(mojo8_audio_render(ctx, whole, frames) == MOJO8_OK);
+        } else {
+            for (size_t i = 0U; i < frames; ++i) {
+                CHECK(mojo8_audio_render(ctx, &split[i], 1U) == MOJO8_OK);
+            }
+        }
+        CHECK(mojo8_audio_is_muted(ctx) == mute_on_finish);
+        mojo8_destroy(ctx);
+    }
+    CHECK(memcmp(whole, split, sizeof(whole)) == 0);
+    for (size_t i = 0U; i < frames; ++i) {
+        const bool muted = i < callback_frame ? !mute_on_finish : mute_on_finish;
+        CHECK(whole[i] == (muted ? 0 : scaled(levels[i], 127U)));
+    }
+}
+
+static void test_fractional_clock(void) {
+    /* 12 kHz / 8 kHz alternates one and two cycles per frame. Each adjacent
+     * pair in the ramp is averaged before rounding to the output scale. */
+    mojo8_config_t cfg = raw_config(0U, 0U, 0U, 1U);
+    cfg.audio.sample_rate = 8000U;
+    cfg.audio.clock_hz = 12000U;
+    mojo8_context_t* ctx = create_context(&cfg);
+    const uint8_t byte = 0xFFU;
+    const mojo8_dmc_play_t play = {.timer_period = 1U, .sample_length = 1U};
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, &byte, 1U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+    const uint8_t levels[] = {0U, 3U, 6U, 9U, 12U, 15U, 16U};
+    for (size_t i = 0U; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+        check_constant(ctx, 1U, scaled(levels[i], 127U));
+    }
+    mojo8_destroy(ctx);
+}
+
+static void test_panning(uint8_t channels) {
+    mojo8_config_t cfg = raw_config(0U, 0U, 0U, 1U);
+    cfg.audio.output_channels = channels;
+    cfg.audio.dmc_memory_bytes = 0U;
+    mojo8_context_t* ctx = create_context(&cfg);
+    const mojo8_dmc_play_t play = {.timer_period = 1U, .sample_length = 1U};
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_audio_dmc_set_level(ctx, 0U, 127U) == MOJO8_OK);
+    const mojo8_audio_pan_t pans[] = {
+        MOJO8_PAN_CENTER, MOJO8_PAN_LEFT, MOJO8_PAN_RIGHT, MOJO8_PAN_OFF,
+    };
+    for (size_t i = 0U; i < 4U; ++i) {
+        int16_t pcm[2] = {-1, -1};
+        CHECK(mojo8_audio_dmc_set_pan(ctx, 0U, pans[i]) == MOJO8_OK);
+        CHECK(mojo8_audio_render(ctx, pcm, 1U) == MOJO8_OK);
+        if (channels == 1U) {
+            CHECK(pcm[0] == (pans[i] == MOJO8_PAN_OFF ? 0 : INT16_MAX));
+            CHECK(pcm[1] == -1);
+        } else {
+            CHECK(pcm[0] == (i == 0U || i == 1U ? INT16_MAX : 0));
+            CHECK(pcm[1] == (i == 0U || i == 2U ? INT16_MAX : 0));
+        }
+    }
+    mojo8_destroy(ctx);
+}
+
+static void test_mixers(void) {
+    mojo8_config_t cfg = raw_config(5U, 0U, 0U, 0U);
+    const mojo8_pulse_params_t p = pulse(2047U, MOJO8_DUTY_75);
+    /* Section 8.1 at pulse sums 15, 30, 45, 60 and 75. */
+    const int16_t compressed[] = {4895, 8470, 11195, 13342, 15077};
+    for (unsigned pass = 0U; pass < 2U; ++pass) {
+        cfg.audio.mixer = pass == 0U ? MOJO8_AUDIO_MIXER_LINEAR : MOJO8_AUDIO_MIXER_NES_NONLINEAR;
+        mojo8_context_t* ctx = create_context(&cfg);
+        /* Start all dividers together. Silent channels also advance their phase. */
+        mojo8_pulse_params_t silent = p;
+        silent.pan = MOJO8_PAN_OFF;
+        for (uint8_t i = 0U; i < 5U; ++i) {
+            CHECK(mojo8_audio_set_pulse(ctx, i, &silent) == MOJO8_OK);
+        }
+        for (uint8_t i = 0U; i < 5U; ++i) {
+            CHECK(mojo8_audio_set_pulse(ctx, i, &p) == MOJO8_OK);
+            check_constant(ctx, 1U, pass == 0U ? scaled(i + 1U, 5U) : compressed[i]);
+        }
+        mojo8_destroy(ctx);
+    }
+
+    cfg = raw_config(2U, 1U, 1U, 1U);
+    cfg.audio.mixer = MOJO8_AUDIO_MIXER_NES_NONLINEAR;
+    mojo8_context_t* ctx = create_context(&cfg);
+    /* Compare the same 0 -> 15 transitions above each DMC baseline. */
+    int16_t triangle[2], noise[2];
+    for (unsigned pass = 0U; pass < 2U; ++pass) {
+        CHECK(mojo8_reset(ctx) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_set_level(ctx, 0U, pass == 0U ? 0U : 127U) == MOJO8_OK);
+        const int16_t base = pass == 0U ? 0 : 18817;
+        check_constant(ctx, 1U, base);
+        mojo8_triangle_params_t t = {.enabled = true, .timer_period = 2U};
+        CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+        int16_t pcm[46];
+        CHECK(mojo8_audio_render(ctx, pcm, 46U) == MOJO8_OK);
+        CHECK(pcm[0] == base && pcm[45] == (pass == 0U ? 8074 : 22325));
+        triangle[pass] = (int16_t)(pcm[45] - base);
+        t.pan = MOJO8_PAN_OFF;
+        CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+        const mojo8_noise_params_t n = {
+            .enabled = true, .timer_period = 1U,
+            .envelope = {.constant_volume = true, .volume_or_period = 15U},
+        };
+        CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_OK);
+        CHECK(mojo8_audio_render(ctx, pcm, 2U) == MOJO8_OK);
+        CHECK(pcm[0] == base && pcm[1] == (pass == 0U ? 5716 : 21258));
+        noise[pass] = (int16_t)(pcm[1] - base);
+    }
+    CHECK(triangle[1] < triangle[0] && noise[1] < noise[0]);
+    mojo8_destroy(ctx);
+}
+
+static void test_peak_mix(uint32_t rate, mojo8_audio_mixer_t mixer) {
+    mojo8_config_t cfg = raw_config(UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX);
+    cfg.audio.clock_hz = 50000000U;
+    cfg.audio.sample_rate = rate;
+    cfg.audio.mixer = mixer;
+    mojo8_context_t* ctx = create_context(&cfg);
+    const uint32_t cycles = cfg.audio.clock_hz / rate;
+    /* After one frame the triangle has advanced 15 steps. Hold that peak
+     * while all pulses and noise sources reach their high steps together. */
+    mojo8_triangle_params_t t = {.enabled = true, .timer_period = (uint16_t)(cycles / 16U)};
+    const mojo8_pulse_params_t p = pulse(2047U, MOJO8_DUTY_75);
+    const mojo8_noise_params_t n = {
+        .enabled = true, .timer_period = (uint16_t)cycles,
+        .envelope = {.constant_volume = true, .volume_or_period = 15U},
+    };
+    const mojo8_dmc_play_t play = {.timer_period = UINT16_MAX, .sample_length = 1U};
+    for (uint8_t i = 0U; i < UINT8_MAX; ++i) {
+        CHECK(mojo8_audio_set_pulse(ctx, i, &p) == MOJO8_OK);
+        CHECK(mojo8_audio_set_triangle(ctx, i, &t) == MOJO8_OK);
+        CHECK(mojo8_audio_set_noise(ctx, i, &n) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_set_level(ctx, i, 127U) == MOJO8_OK);
+        CHECK(mojo8_audio_dmc_start(ctx, i, &play) == MOJO8_OK);
+    }
+    int16_t pcm[3];
+    CHECK(mojo8_audio_render(ctx, pcm, 1U) == MOJO8_OK && pcm[0] > 0);
+    t.enabled = false;
+    for (uint8_t i = 0U; i < UINT8_MAX; ++i) {
+        CHECK(mojo8_audio_set_triangle(ctx, i, &t) == MOJO8_OK);
+    }
+    CHECK(mojo8_audio_render(ctx, pcm, 3U) == MOJO8_OK);
+    CHECK(pcm[0] > 0 && pcm[1] > 0 && pcm[2] == INT16_MAX);
+    mojo8_destroy(ctx);
+}
+
+static void test_filter(uint32_t rate) {
+    mojo8_config_t cfg = raw_config(1U, 0U, 0U, 1U);
+    cfg.audio.clock_hz = 1789773U;
+    cfg.audio.sample_rate = rate;
+    cfg.audio.enable_filter = true;
+    mojo8_context_t* ctx = create_context(&cfg);
+    CHECK(mojo8_audio_dmc_set_level(ctx, 0U, 127U) == MOJO8_OK);
+    int16_t pcm[8192];
+    CHECK(mojo8_audio_render(ctx, pcm, 8192U) == MOJO8_OK);
+    CHECK(pcm[0] > 0);
+    for (size_t i = 8000U; i < 8192U; ++i) {
+        CHECK(pcm[i] == 0);
+    }
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    const mojo8_pulse_params_t p = pulse(253U, MOJO8_DUTY_50);
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    CHECK(mojo8_audio_render(ctx, pcm, 8192U) == MOJO8_OK);
+    int32_t low = 0, high = 0;
+    for (size_t i = 4096U; i < 8192U; ++i) {
+        if (pcm[i] < low) {
+            low = pcm[i];
+        }
+        if (pcm[i] > high) {
+            high = pcm[i];
+        }
+    }
+    CHECK(high > 5000 && low < -5000);
+    CHECK(high + low < high / 10 && high + low > low / 10);
+    mojo8_destroy(ctx);
+}
+
+static void start_audio(mojo8_context_t* ctx) {
+    mojo8_pulse_params_t p = pulse(253U, MOJO8_DUTY_25);
+    p.pan = MOJO8_PAN_LEFT;
+    p.envelope = (mojo8_audio_envelope_t){.restart = true};
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    p = pulse(507U, MOJO8_DUTY_50);
+    p.pan = MOJO8_PAN_RIGHT;
+    CHECK(mojo8_audio_set_pulse(ctx, 1U, &p) == MOJO8_OK);
+    const mojo8_triangle_params_t t = {.enabled = true, .timer_period = 126U};
+    const mojo8_noise_params_t n = {
+        .enabled = true, .timer_period = 101U,
+        .envelope = {.constant_volume = true, .volume_or_period = 5U},
+    };
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_OK);
+    const uint8_t data[] = {0xF3U, 0x9AU};
+    const mojo8_dmc_play_t play = {
+        .timer_period = 800U, .sample_length = 2U, .irq_enabled = true,
+    };
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, data, 2U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+}
+
 static void test_audio(uint8_t channels) {
     mojo8_config_t cfg = make_config(160U, 144U, 4U);
     cfg.audio.output_channels = channels;
+    finish_log_t first = {0}, second = {0};
+    cfg.audio.on_dmc_finish = dmc_finish;
+    cfg.audio.callback_user_data = &first;
     mojo8_context_t* a = create_context(&cfg);
+    cfg.audio.callback_user_data = &second;
     mojo8_context_t* b = create_context(&cfg);
-    enum { frames = 257, split = 103 };
+    first.owner = a;
+    second.owner = b;
+    enum { frames = 256 };
     int16_t pcm[frames * 2];
     int16_t reference[frames * 2];
     const size_t samples = (size_t)frames * channels;
@@ -1036,22 +1853,22 @@ static void test_audio(uint8_t channels) {
     CHECK(mojo8_audio_set_muted(NULL, true) == MOJO8_ERR_INVALID_ARG);
     CHECK(mojo8_audio_is_muted(NULL));
     CHECK(!mojo8_audio_is_muted(a));
-    CHECK(mojo8_audio_set_pulse(NULL, 0U, 440U, MOJO8_DUTY_25, 10U) == MOJO8_ERR_INVALID_ARG);
-    CHECK(mojo8_audio_set_pulse(a, 2U, 440U, MOJO8_DUTY_25, 10U) == MOJO8_ERR_OUT_OF_RANGE);
-    CHECK(mojo8_audio_set_pulse(a, 0U, 440U, (mojo8_pulse_duty_t)4, 10U) == MOJO8_ERR_INVALID_ARG);
-
-    CHECK(mojo8_audio_set_pulse(a, 0U, 440U, MOJO8_DUTY_25, 10U) == MOJO8_OK);
-    CHECK(mojo8_audio_set_pulse(b, 0U, 440U, MOJO8_DUTY_25, 10U) == MOJO8_OK);
-    CHECK(mojo8_audio_set_pulse(a, 1U, 220U, MOJO8_DUTY_50, 4U) == MOJO8_OK);
-    CHECK(mojo8_audio_set_pulse(b, 1U, 220U, MOJO8_DUTY_50, 4U) == MOJO8_OK);
+    start_audio(a);
+    start_audio(b);
 
     /* Splitting a render must preserve phase and interleaved sample order. */
     memset(pcm, 0xAA, sizeof(pcm));
     memset(reference, 0x55, sizeof(reference));
     CHECK(mojo8_audio_render(a, pcm, frames) == MOJO8_OK);
-    CHECK(mojo8_audio_render(b, reference, split) == MOJO8_OK);
-    CHECK(mojo8_audio_render(b, NULL, 0U) == MOJO8_OK);
-    CHECK(mojo8_audio_render(b, reference + split * channels, frames - split) == MOJO8_OK);
+    const size_t chunks[] = {1U, 7U, 13U, 64U, 171U};
+    size_t offset = 0U;
+    for (size_t i = 0U; i < sizeof(chunks) / sizeof(chunks[0]); ++i) {
+        CHECK(mojo8_audio_render(b, NULL, 0U) == MOJO8_OK);
+        CHECK(mojo8_step_frame(b) == MOJO8_OK);
+        CHECK(mojo8_audio_render(b, reference + offset * channels, chunks[i]) == MOJO8_OK);
+        offset += chunks[i];
+    }
+    CHECK(offset == frames && first.calls == 0U && second.calls == 0U);
     CHECK(memcmp(pcm, reference, bytes) == 0);
     for (size_t channel = 0U; channel < channels; ++channel) {
         bool positive = false;
@@ -1070,6 +1887,14 @@ static void test_audio(uint8_t channels) {
     for (size_t i = 0U; i < samples; ++i) {
         CHECK(pcm[i] == 0);
     }
+    CHECK(mojo8_audio_render(b, reference, frames) == MOJO8_OK);
+    CHECK(first.calls == 1U && second.calls == 1U && mojo8_audio_is_muted(a));
+    CHECK(!mojo8_audio_dmc_is_active(a, 0U));
+    CHECK(mojo8_audio_set_muted(a, false) == MOJO8_OK);
+    CHECK(mojo8_audio_render(a, pcm, frames) == MOJO8_OK);
+    CHECK(mojo8_audio_render(b, reference, frames) == MOJO8_OK);
+    CHECK(memcmp(pcm, reference, bytes) == 0);
+    CHECK(mojo8_audio_set_muted(a, true) == MOJO8_OK);
     CHECK(mojo8_reset(a) == MOJO8_OK);
     CHECK(!mojo8_audio_is_muted(a));
     memset(pcm, 0xAA, bytes);
@@ -1099,6 +1924,37 @@ int main(void) {
     test_sprite0_hit();
     test_mask_and_hit_exclusions();
     test_fine_scroll();
+    test_periods();
+    test_channel_validation();
+    test_pulse();
+    test_sweep(false, false, 58U); /* 19 + 9 */
+    test_sweep(true, false, 22U);  /* 19 - 9 */
+    test_sweep(true, true, 20U);   /* 19 - 9 - 1 */
+    test_sequencer(MOJO8_AUDIO_FRAME_SEQ_OFF);
+    test_sequencer(MOJO8_AUDIO_FRAME_SEQ_4_STEP);
+    test_sequencer(MOJO8_AUDIO_FRAME_SEQ_5_STEP);
+    test_sequencer_off();
+    test_triangle();
+    test_noise_sequence(MOJO8_NOISE_LONG, 32767U, 1U);
+    test_noise_sequence(MOJO8_NOISE_SHORT, 93U, 6U);
+    test_noise_envelope();
+    test_dmc();
+    test_dmc_finish();
+    test_dmc_mute(true, 1U);
+    test_dmc_mute(false, 1U);
+    test_dmc_mute(true, 3U);
+    test_dmc_mute(false, 3U);
+    test_fractional_clock();
+    test_panning(1U);
+    test_panning(2U);
+    test_mixers();
+    test_peak_mix(8000U, MOJO8_AUDIO_MIXER_NES_NONLINEAR);
+    test_peak_mix(192000U, MOJO8_AUDIO_MIXER_NES_NONLINEAR);
+    test_peak_mix(8000U, MOJO8_AUDIO_MIXER_LINEAR);
+    test_peak_mix(192000U, MOJO8_AUDIO_MIXER_LINEAR);
+    test_filter(8000U);
+    test_filter(44100U);
+    test_filter(192000U);
     test_audio(1U);
     test_audio(2U);
     printf("mojo8 tests passed (version %s)\n", mojo8_version_string());

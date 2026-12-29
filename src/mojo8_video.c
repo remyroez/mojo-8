@@ -15,15 +15,6 @@ static const uint8_t mojo8_mirroring_map[4][4] = {
 
 /* ---- VRAM layout and lifetime ---- */
 
-/* Multiplies `*value` by `factor`, returning false on size_t overflow. */
-static bool mojo8_size_mul(size_t* value, size_t factor) {
-    if (factor != 0U && *value > SIZE_MAX / factor) {
-        return false;
-    }
-    *value *= factor;
-    return true;
-}
-
 static uint16_t mojo8_div_ceil(uint16_t value, uint8_t divisor) {
     return (uint16_t)(((uint32_t)value + divisor - 1U) / divisor);
 }
@@ -71,24 +62,6 @@ bool mojo8_video_compute_layout(
     return ok;
 }
 
-/* Allocates `size` bytes. A size of 0 succeeds with NULL. Does nothing once `*ok` is false. */
-static void* mojo8_vram_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok) {
-    if (!*ok || size == 0U) {
-        return NULL;
-    }
-    void* ptr = allocator->alloc(size, allocator->user_data);
-    if (ptr == NULL) {
-        *ok = false;
-    }
-    return ptr;
-}
-
-static void mojo8_vram_free(const mojo8_allocator_t* allocator, void* ptr) {
-    if (ptr != NULL) {
-        allocator->free(ptr, allocator->user_data);
-    }
-}
-
 mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx) {
     mojo8_video_state_t* v = &ctx->video;
     if (!mojo8_video_compute_layout(&ctx->config.video, &v->layout)) {
@@ -97,12 +70,12 @@ mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx) {
 
     const mojo8_allocator_t* a = &ctx->allocator;
     bool ok = true;
-    v->patterns = (uint8_t*)mojo8_vram_alloc(a, v->layout.patterns_size, &ok);
-    v->tiles = (uint16_t*)mojo8_vram_alloc(a, v->layout.tiles_size, &ok);
-    v->blocks = (uint8_t*)mojo8_vram_alloc(a, v->layout.blocks_size, &ok);
-    v->bg_palettes = (uint8_t*)mojo8_vram_alloc(a, v->layout.bg_palettes_size, &ok);
-    v->obj_palettes = (uint8_t*)mojo8_vram_alloc(a, v->layout.obj_palettes_size, &ok);
-    v->sprites = (mojo8_sprite_t*)mojo8_vram_alloc(a, v->layout.sprites_size, &ok);
+    v->patterns = (uint8_t*)mojo8_buffer_alloc(a, v->layout.patterns_size, &ok);
+    v->tiles = (uint16_t*)mojo8_buffer_alloc(a, v->layout.tiles_size, &ok);
+    v->blocks = (uint8_t*)mojo8_buffer_alloc(a, v->layout.blocks_size, &ok);
+    v->bg_palettes = (uint8_t*)mojo8_buffer_alloc(a, v->layout.bg_palettes_size, &ok);
+    v->obj_palettes = (uint8_t*)mojo8_buffer_alloc(a, v->layout.obj_palettes_size, &ok);
+    v->sprites = (mojo8_sprite_t*)mojo8_buffer_alloc(a, v->layout.sprites_size, &ok);
     if (!ok) {
         mojo8_video_free_state(ctx);
         return MOJO8_ERR_OUT_OF_MEMORY;
@@ -113,12 +86,12 @@ mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx) {
 void mojo8_video_free_state(mojo8_context_t* ctx) {
     mojo8_video_state_t* v = &ctx->video;
     const mojo8_allocator_t* a = &ctx->allocator;
-    mojo8_vram_free(a, v->sprites);
-    mojo8_vram_free(a, v->obj_palettes);
-    mojo8_vram_free(a, v->bg_palettes);
-    mojo8_vram_free(a, v->blocks);
-    mojo8_vram_free(a, v->tiles);
-    mojo8_vram_free(a, v->patterns);
+    mojo8_buffer_free(a, v->sprites);
+    mojo8_buffer_free(a, v->obj_palettes);
+    mojo8_buffer_free(a, v->bg_palettes);
+    mojo8_buffer_free(a, v->blocks);
+    mojo8_buffer_free(a, v->tiles);
+    mojo8_buffer_free(a, v->patterns);
     v->sprites = NULL;
     v->obj_palettes = NULL;
     v->bg_palettes = NULL;
