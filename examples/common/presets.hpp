@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * Sample hardware presets for the SDL3 sandbox.
+ * Sample hardware presets shared by the example hosts (SDL3 and libretro).
  *
  * MOJO-8 itself ships no presets and no colors: a host picks its own constraints through
  * `mojo8_config_t` and owns the master palette that maps palette indices to RGB.

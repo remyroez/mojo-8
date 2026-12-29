@@ -8,7 +8,7 @@ project(
 )
 
 option(MOJO8_BUILD_SHARED "Build mojo8 as a shared library" OFF)
-option(MOJO8_BUILD_EXAMPLES "Build SDL3 sample applications" ${PROJECT_IS_TOP_LEVEL})
+option(MOJO8_BUILD_EXAMPLES "Build sample host applications (SDL3 and libretro)" ${PROJECT_IS_TOP_LEVEL})
 option(MOJO8_BUILD_TESTS "Build mojo8 unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(MOJO8_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
@@ -38,6 +38,7 @@ set_target_properties(
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON # Lets hosts link the static library into a shared one.
 )
 
 target_include_directories(
@@ -86,4 +87,8 @@ endif()
 if(MOJO8_BUILD_EXAMPLES)
   enable_language(CXX)
   add_subdirectory(examples/sdl3_sandbox)
+  # A libretro core is a native shared library, so the web build leaves it out.
+  if(NOT EMSCRIPTEN)
+    add_subdirectory(examples/libretro_sandbox)
+  endif()
 endif()

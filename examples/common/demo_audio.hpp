@@ -27,6 +27,32 @@ namespace sandbox {
 
 class ChiptunePlayer {
 public:
+    /* A sounding note on a pulse channel. */
+    struct Voice {
+        uint8_t note = Rest;
+        uint32_t age = 0U; /* Ticks since the note started. */
+    };
+
+    struct NoiseHit {
+        uint32_t rate_hz = 0U;
+        mojo8_noise_mode_t mode = MOJO8_NOISE_LONG;
+        uint8_t volume = 0U;
+        uint8_t decay = 0U; /* Hardware envelope period. */
+        uint32_t age = 0U;
+        bool playing = false;
+    };
+
+    /*
+     * The song position. Together with a MOJO-8 state it restores the music exactly, provided that
+     * load() has run for the same preset. Hosts that write it to a file choose their own encoding.
+     */
+    struct Snapshot {
+        uint32_t tick = 0U;
+        Voice melody{};
+        Voice harmony{};
+        NoiseHit noise{};
+    };
+
     /* Uploads the drum samples to a newly created context and rewinds the song. */
     bool load(mojo8_context_t* ctx) {
         audio_ = mojo8_get_config(ctx)->audio;
@@ -66,6 +92,29 @@ public:
         ++tick_;
     }
 
+    Snapshot snapshot() const {
+        return {.tick = tick_, .melody = melody_, .harmony = harmony_, .noise = noise_};
+    }
+
+    /* Checks a snapshot from an untrusted source, such as a file, before restore(). */
+    static bool is_valid(const Snapshot& snapshot) {
+        const auto note_ok = [](uint8_t note) {
+            return note == Rest || (note >= k_lowest_note && note <= k_highest_note);
+        };
+        const NoiseHit& noise = snapshot.noise;
+        return note_ok(snapshot.melody.note) && note_ok(snapshot.harmony.note) &&
+               (noise.mode == MOJO8_NOISE_LONG || noise.mode == MOJO8_NOISE_SHORT) &&
+               noise.volume <= k_max_volume && noise.decay <= k_max_volume &&
+               (!noise.playing || noise.rate_hz > 0U);
+    }
+
+    void restore(const Snapshot& snapshot) {
+        tick_ = snapshot.tick;
+        melody_ = snapshot.melody;
+        harmony_ = snapshot.harmony;
+        noise_ = snapshot.noise;
+    }
+
 private:
     static constexpr uint32_t k_ticks_per_step = 7U; /* Sixteenth notes at about 129 BPM, 60 ticks/s. */
     static constexpr size_t k_steps = 16U;
@@ -74,6 +123,9 @@ private:
     /* Notes are MIDI numbers. */
     static constexpr uint8_t Hold = 0U;
     static constexpr uint8_t Rest = 255U;
+    static constexpr uint8_t k_lowest_note = 21U; /* Piano range; the song uses less. */
+    static constexpr uint8_t k_highest_note = 108U;
+    static constexpr uint8_t k_max_volume = 15U; /* 4-bit volume and envelope period registers. */
 
     template <size_t N>
     using Bars = std::array<std::array<uint8_t, N>, k_bars>;
@@ -115,21 +167,6 @@ private:
         size_t bar;
         size_t step;
         bool on_step;
-    };
-
-    /* A sounding note on a pulse channel. */
-    struct Voice {
-        uint8_t note = Rest;
-        uint32_t age = 0U; /* Ticks since the note started. */
-    };
-
-    struct NoiseHit {
-        uint32_t rate_hz = 0U;
-        mojo8_noise_mode_t mode = MOJO8_NOISE_LONG;
-        uint8_t volume = 0U;
-        uint8_t decay = 0U; /* Hardware envelope period. */
-        uint32_t age = 0U;
-        bool playing = false;
     };
 
     struct Sample {

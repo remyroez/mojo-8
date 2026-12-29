@@ -283,14 +283,22 @@ public:
         return ok_;
     }
 
-    /* Per-frame VRAM and OAM writes; call once before mojo8_video_render(). */
+    /* Per-frame VRAM and OAM writes; call once before mojo8_video_render(). Never allocates. */
     void update(mojo8_context_t* ctx) {
         const uint64_t frame = mojo8_get_frame_count(ctx);
-        scroll_x_ = static_cast<uint32_t>(frame);
+        sync(ctx);
 
         update_star_color(ctx, frame);
         update_hud(ctx, frame);
         update_sprites(ctx, static_cast<int>(frame % k_animation_period));
+    }
+
+    /*
+     * Recomputes the scroll position on_scanline() uses, which lives in the host, without writing
+     * to the context. update() includes it, so it only matters after mojo8_state_load().
+     */
+    void sync(const mojo8_context_t* ctx) {
+        scroll_x_ = static_cast<uint32_t>(mojo8_get_frame_count(ctx));
     }
 
     /*
@@ -410,12 +418,12 @@ private:
         }
     }
 
+    /* Room for any sub-palette; `video_.colors_per_palette` entries are used. */
+    using PaletteColors = std::array<uint8_t, MOJO8_MAX_PALETTE_SIZE>;
+
     /* Lays out the ramps shown by sub-palette `index`. Entry 0 is never displayed. */
-    std::vector<uint8_t> make_palette(
-        const std::array<Ramp, k_ramp_count>& ramps,
-        size_t index
-    ) const {
-        std::vector<uint8_t> colors(video_.colors_per_palette, 0U);
+    PaletteColors make_palette(const std::array<Ramp, k_ramp_count>& ramps, size_t index) const {
+        PaletteColors colors{};
         const size_t count = packed_ramps_ ? k_ramp_count : 1U;
         for (size_t r = 0; r < count; ++r) {
             const Ramp& ramp = ramps[(index + r) % k_ramp_count];
@@ -426,11 +434,11 @@ private:
 
     void upload_palettes(mojo8_context_t* ctx) {
         for (uint8_t i = 0; i < video_.bg_palette_count; ++i) {
-            const std::vector<uint8_t> colors = make_palette(theme_->bg, i);
+            const PaletteColors colors = make_palette(theme_->bg, i);
             check(mojo8_video_set_bg_palette(ctx, i, colors.data(), video_.colors_per_palette));
         }
         for (uint8_t i = 0; i < video_.obj_palette_count; ++i) {
-            const std::vector<uint8_t> colors = make_palette(theme_->obj, i);
+            const PaletteColors colors = make_palette(theme_->obj, i);
             check(mojo8_video_set_obj_palette(ctx, i, colors.data(), video_.colors_per_palette));
         }
     }
@@ -439,7 +447,7 @@ private:
     void update_star_color(mojo8_context_t* ctx, uint64_t frame) {
         std::array<Ramp, k_ramp_count> ramps = theme_->bg;
         ramps[RampSky][0] = theme_->twinkle[(frame / 16U) % theme_->twinkle.size()];
-        const std::vector<uint8_t> colors = make_palette(ramps, 0U);
+        const PaletteColors colors = make_palette(ramps, 0U);
         mojo8_video_set_bg_palette(ctx, 0U, colors.data(), video_.colors_per_palette);
     }
 

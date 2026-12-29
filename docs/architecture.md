@@ -31,7 +31,7 @@ Many modern fantasy consoles and retro-styled engines either:
 | `audio` (`mojo8_audio_config_t`) | Sample rate, APU clock, output channels, pulse / triangle / noise / DMC channel counts, DMC sample RAM, mixer, frame sequencer mode, output filter, optional DMC finish callback |
 | `allocator` (`mojo8_allocator_t`) | Optional custom allocator (set both callbacks or neither) |
 
-Hardware presets and master palettes live in hosts and samples, not in the core. See [`examples/sdl3_sandbox/README.md`](../examples/sdl3_sandbox/README.md) for three sample presets.
+Hardware presets and master palettes live in hosts and samples, not in the core. [`examples/common/presets.hpp`](../examples/common/presets.hpp) defines three sample presets, [compared in the SDL3 sandbox README](../examples/sdl3_sandbox/README.md#preset-specifications).
 
 ## 4. Video Pipeline
 
@@ -53,6 +53,8 @@ The APU simulates every channel cycle by cycle from the configured clock, averag
 
 ## 7. Host Integration Model
 
+Both sample hosts run the same presets, demo scene, and demo song from `examples/common/`, which depends on neither SDL3 nor libretro.
+
 ### SDL3 Host (`examples/sdl3_sandbox/`)
 1. Fill a `mojo8_config_t` (the sandbox uses its own presets) and create a `mojo8_context_t` with `mojo8_create()`.
 2. Allocate a `uint8_t` index buffer and an `XRGB8888` `SDL_Texture` (`SDL_TEXTUREACCESS_STREAMING`, `SDL_SCALEMODE_NEAREST`) matching `mojo8_video_get_size()`.
@@ -60,10 +62,12 @@ The APU simulates every channel cycle by cycle from the configured clock, averag
 4. Open an `SDL_AudioStream` (`SDL_AUDIO_S16`) matching `config.audio.sample_rate` and `config.audio.output_channels`.
 5. Each frame: `mojo8_step_frame()` → update game/engine state → write MOJO-8 registers, VRAM, and OAM → `mojo8_video_render()` → convert indices to `XRGB8888` with the host master palette → `mojo8_audio_render()` until enough PCM is queued.
 
-### libretro Core (Planned Host)
+### libretro Core (`examples/libretro_sandbox/`)
 * `retro_get_system_av_info`: `width`, `height`, and `sample_rate` come from `mojo8_config_t`; the frame rate comes from the host.
 * `retro_run`: steps game logic + `mojo8_step_frame()`, renders palette indices, converts them with the host master palette (to `XRGB8888` or `RGB565`) for `video_cb`, renders PCM to `audio_batch_cb`.
-* `retro_serialize_size` / `retro_serialize` / `retro_unserialize`: map to `mojo8_state_size()`, `mojo8_state_save()`, and `mojo8_state_load()`. The core appends its own game state. See the [state serialization specification](state-spec.md#22-libretro).
+* `retro_serialize_size` / `retro_serialize` / `retro_unserialize`: map to `mojo8_state_size()`, `mojo8_state_save()`, and `mojo8_state_load()`. The core adds its own game state: the sandbox stores the preset and song position in front of the MOJO-8 state. See the [state serialization specification](state-spec.md#22-libretro).
+
+See [`examples/libretro_sandbox/README.md`](../examples/libretro_sandbox/README.md) for how to build it and run it in RetroArch.
 
 ## 8. Development Roadmap
 
@@ -75,4 +79,5 @@ The APU simulates every channel cycle by cycle from the configured clock, averag
    * Any number of Pulse (duty, envelope, sweep, length counter), Triangle (32-step, linear counter), Noise (15-bit LFSR with long and short modes), and DMC (1-bit DPCM) channels, 4-step / 5-step frame sequencer, NES nonlinear and linear mixers, per-channel panning, and high-pass / low-pass filtering. See the [audio specification](audio-spec.md).
 4. **Phase 3 — Ecosystem & Integration (In Progress)**
    * Done: state serialization API for save states, rewind, and rollback. See the [state serialization specification](state-spec.md).
-   * Next: C ABI stability checks, libretro reference sample.
+   * Done: libretro reference core sharing its demo with the SDL3 sandbox through `examples/common/`. See the [libretro sandbox](../examples/libretro_sandbox/README.md).
+   * Next: C ABI stability checks.

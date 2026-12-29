@@ -1,0 +1,32 @@
+# Software Information
+display_name = "MOJO-8 Sandbox"
+authors = "remyroez"
+supported_extensions = ""
+corename = "MOJO-8 Sandbox"
+categories = "Demo"
+license = "zlib"
+permissions = ""
+display_version = "0.1.0"
+
+# Hardware Information
+manufacturer = "N/A"
+systemname = "MOJO-8"
+systemid = "mojo8"
+
+# Libretro Features
+supports_no_game = "true"
+single_purpose = "true"
+savestate = "true"
+savestate_features = "serialized"
+cheats = "false"
+input_descriptors = "true"
+memory_descriptors = "false"
+libretro_saves = "false"
+core_options = "true"
+load_subsystem = "false"
+hw_render = "false"
+needs_fullpath = "false"
+disk_control = "false"
+is_experimental = "true"
+
+description = "A demo of the MOJO-8 video and audio library. A side-scrolling scene and a chiptune song run on one of three sample 8-bit hardware presets: Console-8, Handheld-8, or Master-8. No content is needed: load the core, then choose Start Core."

@@ -12,9 +12,10 @@
    * No hidden mutable global state; all runtime state belongs in `mojo8_context_t`.
 2. **Respect hardware constraint fidelity**
    * Video and audio features must be governed by `mojo8_config_t` (palette limits, attribute granularity, per-scanline sprite limits, channel counts, DAC quantization).
-   * Built-in presets/profiles, master palettes, and RGB pixel conversion do **not** belong in the core library. Video output is `uint8_t` palette indices; presets and palettes live in hosts (e.g. `examples/sdl3_sandbox/`).
+   * Built-in presets/profiles, master palettes, and RGB pixel conversion do **not** belong in the core library. Video output is `uint8_t` palette indices; presets and palettes live on the host side (e.g. `examples/common/presets.hpp`, shared by the sample hosts).
 3. **Host separation**
-   * Windowing, audio devices, and input live exclusively in `examples/` (e.g. `examples/sdl3_sandbox/` in C++20 + SDL3) or external downstream projects.
+   * Windowing, audio devices, and input live exclusively in `examples/` (e.g. `examples/sdl3_sandbox/` in C++20 + SDL3 and `examples/libretro_sandbox/` in C++20 + libretro) or external downstream projects.
+   * `examples/common/` holds the presets, demo scene, and demo song that the sample hosts share. Keep it free of SDL3, libretro, and OS-specific headers.
 4. **Build & Test Discipline**
    * Use the Nix Flake dev shell (`direnv` / `nix develop`) rather than installing libraries globally via Homebrew.
    * Keep `debug` and `sanitize` (ASan/UBSan) CMake presets passing with `-Werror` and `ctest`.

@@ -28,6 +28,8 @@ target_link_libraries(
     mojo8::mojo8
     SDL3::SDL3
 )
+# Presets, demo scene, and demo song shared with the other example hosts.
+target_include_directories(mojo8_sdl3_sandbox PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 
 target_compile_features(mojo8_sdl3_sandbox PRIVATE cxx_std_20)
 set_target_properties(

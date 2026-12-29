@@ -7,7 +7,7 @@ A small C++20 + SDL3 host that shows how to put MOJO-8 on screen and through the
 What the host provides:
 
 * **Configuration**: fills a `mojo8_config_t` from one of its own presets and passes it to `mojo8_create()`.
-* **Presets and master palettes**: defined in [`presets.hpp`](presets.hpp), along with the target frame rate. They are samples to copy and adapt, not part of the MOJO-8 API.
+* **Presets and master palettes**: defined in [`presets.hpp`](../common/presets.hpp), along with the target frame rate. They are samples to copy and adapt, not part of the MOJO-8 API. The [libretro sandbox](../libretro_sandbox/README.md) uses the same files from [`examples/common/`](../common/).
 * **Video**: the demo scene writes VRAM and registers, then `mojo8_video_render()` writes a `uint8_t` palette-index framebuffer. The host looks up each index in its master palette and uploads the result as an `XRGB8888` SDL texture.
 * **Audio**: `mojo8_audio_render()` writes `int16_t` PCM, which the host queues on an `SDL_AudioStream`. On every display refresh, the host tops the queue up to four 1/60 s ticks (about 67 ms), rendering at most four ticks at a time. This absorbs refresh rates somewhat below 60 Hz and short hitches, but the sound gaps if a refresh takes longer than the queued audio lasts.
 
@@ -34,7 +34,7 @@ The song does not use this clock. It advances with the audio it renders, as desc
 
 ## The Demo Scene
 
-Every pixel comes from the real MOJO-8 PPU. The scene in [`demo_scene.hpp`](demo_scene.hpp) only writes pattern tables, palettes, nametables, OAM, and scroll registers; the host never draws into the framebuffer. It shows:
+Every pixel comes from the real MOJO-8 PPU. The scene in [`demo_scene.hpp`](../common/demo_scene.hpp) only writes pattern tables, palettes, nametables, OAM, and scroll registers; the host never draws into the framebuffer. It shows:
 
 * **Tiles and nametables**: 8×8 pattern tiles arranged in 16×16 metatiles. Console-8 scrolls seamlessly across two nametables with vertical mirroring; the other presets wrap a single nametable.
 * **Attribute blocks**: Console-8 picks one of four BG sub-palettes per 16×16 cell. Handheld-8 and Master-8 have a single BG palette, so Master-8 gets its variety from 16-color tiles instead.
@@ -45,7 +45,7 @@ Every pixel comes from the real MOJO-8 PPU. The scene in [`demo_scene.hpp`](demo
 
 ## The Demo Song
 
-The sequencer in [`demo_audio.hpp`](demo_audio.hpp) only writes APU registers and DMC sample RAM. It advances with the audio it renders, so the tempo does not depend on the display's refresh rate. One eight-bar song adapts to each preset:
+The sequencer in [`demo_audio.hpp`](../common/demo_audio.hpp) only writes APU registers and DMC sample RAM. It advances with the audio it renders, so the tempo does not depend on the display's refresh rate. One eight-bar song adapts to each preset:
 
 | Part | Console-8 | Handheld-8 | Master-8 |
 | :--- | :--- | :--- | :--- |
@@ -112,7 +112,7 @@ Switching presets clears the save slot, because a state only loads into a contex
 
 ### How Save and Load Work
 
-`F5` calls `mojo8_state_save()` and copies the song sequencer from [`demo_audio.hpp`](demo_audio.hpp), whose position lives in the host rather than in MOJO-8. The demo scene derives everything from `mojo8_get_frame_count()`, so it needs no copy of its own.
+`F5` calls `mojo8_state_save()` and copies the song sequencer from [`demo_audio.hpp`](../common/demo_audio.hpp), whose position lives in the host rather than in MOJO-8. The demo scene derives everything from `mojo8_get_frame_count()`, so it needs no copy of its own.
 
 `F8` calls `mojo8_state_load()`, restores the sequencer, redraws the picture, and clears the SDL audio stream so that audio queued before the load is not heard. See the [state serialization specification](../../docs/state-spec.md).
 

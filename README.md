@@ -13,7 +13,7 @@
 * **Host-Agnostic Output**: MOJO-8 renders raw **8-bit palette-index framebuffers (`uint8_t`)** and raw `int16_t` PCM audio buffers. Master palettes, RGB pixel conversion, windowing, input, shaders, and audio devices belong entirely to the host (e.g., **SDL3**, **libretro / RetroArch**, or a custom game engine).
 * **Save States Built In**: The complete video and audio state serializes to a portable, validated byte format without any allocation, ready for save states, rewind, and rollback. See the [state specification](docs/state-spec.md).
 * **Configurable 8-bit Constraints**: Hosts define authentic limits through `mojo8_config_t`: resolution, tile & attribute-cell granularity, palette size, BG/OBJ sub-palettes, OAM & per-scanline sprite limits, and APU/PSG clock, channel layout, and mixer.
-* **No Bundled Hardware Presets**: MOJO-8 does not include built-in hardware profiles, presets, or master palettes. See the [SDL3 sandbox](examples/sdl3_sandbox/README.md) for sample presets you can copy and adapt.
+* **No Bundled Hardware Presets**: MOJO-8 does not include built-in hardware profiles, presets, or master palettes. See [`examples/common/presets.hpp`](examples/common/presets.hpp) for sample presets you can copy and adapt.
 
 ## Repository Layout
 
@@ -21,7 +21,10 @@
 mojo-8/
 ├── include/mojo8/          # Public C11 headers (<mojo8/mojo8.h>)
 ├── src/                    # Pure C11 core library implementation
-├── examples/sdl3_sandbox/  # C++20 + SDL3 host sample (native and web): presets, master palettes, README.md
+├── examples/
+│   ├── common/             # Shared by the hosts: presets, master palettes, demo scene, demo song
+│   ├── sdl3_sandbox/       # C++20 + SDL3 host sample (native and web)
+│   └── libretro_sandbox/   # C++20 libretro core sample for RetroArch
 ├── tests/                  # Pure C11 unit tests (CTest)
 ├── docs/architecture.md    # Hardware constraint architecture & roadmap
 ├── docs/video-spec.md      # Video PPU specification
@@ -70,6 +73,16 @@ ctest --test-dir build/core --output-on-failure
 ```
 
 See [`examples/sdl3_sandbox/README.md`](examples/sdl3_sandbox/README.md) for its keyboard controls, sample presets, and web build, or open the [live demo](https://remyroez.github.io/mojo-8/).
+
+### Running the libretro Core in RetroArch
+
+```bash
+# macOS; the core is a .so on Linux and a .dll on Windows
+/Applications/RetroArch.app/Contents/MacOS/RetroArch \
+  -L ./build/debug/examples/libretro_sandbox/mojo8_sandbox_libretro.dylib
+```
+
+See [`examples/libretro_sandbox/README.md`](examples/libretro_sandbox/README.md) for other platforms, installation, controls, and save states.
 
 ## License
 
