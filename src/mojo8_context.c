@@ -17,16 +17,52 @@ const char* mojo8_version_string(void) {
     return "0.1.0";
 }
 
-mojo8_status_t mojo8_config_init_default(
-    mojo8_config_t* out_config,
-    mojo8_preset_t preset
-) {
-    if (out_config == NULL) {
+mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
+    if (config == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
 
-    memset(out_config, 0, sizeof(*out_config));
-    return mojo8_profile_init_preset(&out_config->profile, preset);
+    const mojo8_video_config_t* v = &config->video;
+    const mojo8_audio_config_t* a = &config->audio;
+
+    if (v->width == 0U || v->height == 0U || v->width > 1024U || v->height > 1024U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (v->tile_width == 0U || v->tile_height == 0U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if ((v->width % v->tile_width) != 0U || (v->height % v->tile_height) != 0U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (v->attribute_cell_width == 0U || v->attribute_cell_height == 0U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (v->palette_size == 0U || v->palette_size > MOJO8_MAX_PALETTE_SIZE) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (v->colors_per_palette == 0U || v->colors_per_palette > v->palette_size) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+
+    if (a->sample_rate < 8000U || a->sample_rate > 192000U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (a->output_channels != 1U && a->output_channels != 2U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (a->pulse_channels > MOJO8_MAX_PULSE_CHANNELS) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (a->dac_bits == 0U || a->dac_bits > 16U) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+
+    /* Custom allocators must provide both callbacks, or neither. */
+    if ((config->allocator.alloc == NULL) != (config->allocator.free == NULL)) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+
+    return MOJO8_OK;
 }
 
 mojo8_status_t mojo8_create(
@@ -39,18 +75,16 @@ mojo8_status_t mojo8_create(
 
     *out_ctx = NULL;
 
-    mojo8_status_t status = mojo8_profile_validate(&config->profile);
+    mojo8_status_t status = mojo8_config_validate(config);
     if (status != MOJO8_OK) {
         return status;
     }
 
     mojo8_allocator_t alloc = config->allocator;
-    if (alloc.alloc == NULL && alloc.free == NULL) {
+    if (alloc.alloc == NULL) {
         alloc.alloc = mojo8_default_alloc;
         alloc.free = mojo8_default_free;
         alloc.user_data = NULL;
-    } else if (alloc.alloc == NULL || alloc.free == NULL) {
-        return MOJO8_ERR_INVALID_ARG;
     }
 
     mojo8_context_t* ctx = (mojo8_context_t*)alloc.alloc(sizeof(mojo8_context_t), alloc.user_data);
@@ -59,9 +93,8 @@ mojo8_status_t mojo8_create(
     }
 
     memset(ctx, 0, sizeof(*ctx));
-    ctx->profile = config->profile;
+    ctx->config = *config;
     ctx->allocator = alloc;
-    mojo8_video_init_palette(ctx);
     mojo8_audio_reset_state(ctx);
 
     *out_ctx = ctx;
@@ -82,7 +115,6 @@ mojo8_status_t mojo8_reset(mojo8_context_t* ctx) {
         return MOJO8_ERR_INVALID_ARG;
     }
     ctx->frame_count = 0U;
-    mojo8_video_init_palette(ctx);
     mojo8_audio_reset_state(ctx);
     return MOJO8_OK;
 }
@@ -95,11 +127,11 @@ mojo8_status_t mojo8_step_frame(mojo8_context_t* ctx) {
     return MOJO8_OK;
 }
 
-const mojo8_profile_t* mojo8_get_profile(const mojo8_context_t* ctx) {
+const mojo8_config_t* mojo8_get_config(const mojo8_context_t* ctx) {
     if (ctx == NULL) {
         return NULL;
     }
-    return &ctx->profile;
+    return &ctx->config;
 }
 
 uint64_t mojo8_get_frame_count(const mojo8_context_t* ctx) {

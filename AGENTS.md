@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**MOJO-8** is a hardware-constrained 8-bit video (PPU/VDP) and audio (APU/PSG) library written in pure **C11** for building retro-authentic fantasy consoles (such as **FES — Fantasy Entertainment System**).
+**MOJO-8** is a hardware-constrained 8-bit video (PPU/VDP) and audio (APU/PSG) library written in pure **C11** for building retro-authentic fantasy consoles.
 
 ## Hard Architectural Rules
 
@@ -11,7 +11,8 @@
    * Public headers must include `#ifdef __cplusplus extern "C" { #endif` guards and use the `mojo8_` / `MOJO8_` prefix consistently.
    * No hidden mutable global state; all runtime state belongs in `mojo8_context_t`.
 2. **Respect hardware constraint fidelity**
-   * Video and audio features must be governed by `mojo8_profile_t` (palette limits, attribute granularity, per-scanline sprite limits, channel counts, DAC quantization).
+   * Video and audio features must be governed by `mojo8_config_t` (palette limits, attribute granularity, per-scanline sprite limits, channel counts, DAC quantization).
+   * Built-in presets/profiles, master palettes, and RGB pixel conversion do **not** belong in the core library. Video output is `uint8_t` palette indices; presets and palettes live in hosts (e.g. `examples/sdl3_sandbox/`).
 3. **Host separation**
    * Windowing, audio devices, and input live exclusively in `examples/` (e.g. `examples/sdl3_sandbox/` in C++20 + SDL3) or external downstream projects.
 4. **Build & Test Discipline**

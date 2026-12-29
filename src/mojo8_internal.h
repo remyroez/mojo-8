@@ -11,16 +11,13 @@ typedef struct mojo8_pulse_channel {
 } mojo8_pulse_channel_t;
 
 struct mojo8_context {
-    mojo8_profile_t profile;
+    mojo8_config_t config;
     mojo8_allocator_t allocator;
     uint64_t frame_count;
-    bool demo_pattern_enabled;
     bool audio_muted;
-    uint32_t master_palette[MOJO8_MAX_MASTER_PALETTE];
     mojo8_pulse_channel_t pulse[MOJO8_MAX_PULSE_CHANNELS];
 };
 
-void mojo8_video_init_palette(mojo8_context_t* ctx);
 void mojo8_audio_reset_state(mojo8_context_t* ctx);
 
 #endif /* MOJO8_INTERNAL_H */

@@ -7,6 +7,19 @@
 extern "C" {
 #endif
 
+#define MOJO8_MAX_PULSE_CHANNELS 4U
+
+typedef struct mojo8_audio_config {
+    uint32_t sample_rate;
+    uint8_t output_channels;
+    uint8_t pulse_channels;
+    uint8_t triangle_channels;
+    uint8_t noise_channels;
+    uint8_t wave_channels;
+    uint8_t dpcm_channels;
+    uint8_t dac_bits;
+} mojo8_audio_config_t;
+
 typedef enum mojo8_pulse_duty {
     MOJO8_DUTY_12_5 = 0,
     MOJO8_DUTY_25 = 1,
@@ -31,7 +44,7 @@ MOJO8_API bool mojo8_audio_is_muted(const mojo8_context_t* ctx);
 
 /*
  * Renders `frame_count` audio frames into `out_pcm`.
- * Required length of `out_pcm` is `frame_count * profile.audio.output_channels` int16_t samples.
+ * Required length of `out_pcm` is `frame_count * config.audio.output_channels` int16_t samples.
  */
 MOJO8_API mojo8_status_t mojo8_audio_render(
     mojo8_context_t* ctx,

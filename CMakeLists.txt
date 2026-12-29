@@ -25,7 +25,6 @@ endif()
 add_library(
   mojo8 ${_mojo8_lib_type}
   src/mojo8_context.c
-  src/mojo8_profile.c
   src/mojo8_video.c
   src/mojo8_audio.c
 )

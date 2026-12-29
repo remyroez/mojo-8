@@ -17,7 +17,7 @@ mojo8_status_t mojo8_audio_set_pulse(
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
-    if (channel_index >= ctx->profile.audio.pulse_channels) {
+    if (channel_index >= ctx->config.audio.pulse_channels) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
     if (duty < MOJO8_DUTY_12_5 || duty > MOJO8_DUTY_75) {
@@ -71,9 +71,9 @@ mojo8_status_t mojo8_audio_render(
         return MOJO8_ERR_INVALID_ARG;
     }
 
-    const uint8_t out_ch = ctx->profile.audio.output_channels;
-    const uint32_t sample_rate = ctx->profile.audio.sample_rate;
-    const uint8_t pulse_count = ctx->profile.audio.pulse_channels;
+    const uint8_t out_ch = ctx->config.audio.output_channels;
+    const uint32_t sample_rate = ctx->config.audio.sample_rate;
+    const uint8_t pulse_count = ctx->config.audio.pulse_channels;
 
     if (ctx->audio_muted || pulse_count == 0U) {
         if (frame_count > 0U) {

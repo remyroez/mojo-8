@@ -10,8 +10,23 @@ set_target_properties(
 
 if(MSVC)
   target_compile_options(test_mojo8 PRIVATE /W4)
+  if(MOJO8_WARNINGS_AS_ERRORS)
+    target_compile_options(test_mojo8 PRIVATE /WX)
+  endif()
 else()
-  target_compile_options(test_mojo8 PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+  target_compile_options(
+    test_mojo8
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Wshadow
+      -Wconversion
+      -Wstrict-prototypes
+  )
+  if(MOJO8_WARNINGS_AS_ERRORS)
+    target_compile_options(test_mojo8 PRIVATE -Werror)
+  endif()
 endif()
 
 add_test(NAME mojo8_core_tests COMMAND test_mojo8)
