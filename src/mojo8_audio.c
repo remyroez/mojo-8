@@ -2,11 +2,6 @@
 
 #include <string.h>
 
-#define MOJO8_AUDIO_MAX_BUSES 2U
-#define MOJO8_MAX_VOLUME 15U
-#define MOJO8_MAX_LINEAR_RELOAD 127U
-#define MOJO8_MAX_OUTPUT 32767U
-
 /* Shorter pulse periods are muted; shorter triangle periods halt the sequencer. */
 #define MOJO8_PULSE_MIN_AUDIBLE_PERIOD 8U
 #define MOJO8_TRIANGLE_MIN_RUNNING_PERIOD 2U
@@ -16,10 +11,8 @@
 
 #define MOJO8_FRAME_SEQ_HZ 240U
 
-/* Fixed-point formats: 1.0 in the NES mixer curve, filter coefficients, and filter history. */
+/* Fixed-point format: 1.0 in the NES mixer curve. */
 #define MOJO8_CURVE_SHIFT 20U
-#define MOJO8_COEFF_SHIFT 28U
-#define MOJO8_FILTER_SCALE INT64_C(65536)
 
 #define MOJO8_PI_Q28 UINT64_C(843314857)
 #define MOJO8_HIGH_PASS_HZ 90U
@@ -161,14 +154,6 @@ static int16_t mojo8_filter_run(
 }
 
 /* ---- Lifetime ---- */
-
-static bool mojo8_size_add(size_t* total, size_t size) {
-    if (size > SIZE_MAX - *total) {
-        return false;
-    }
-    *total += size;
-    return true;
-}
 
 bool mojo8_audio_compute_layout(
     const mojo8_audio_config_t* config,
@@ -320,9 +305,57 @@ uint16_t mojo8_audio_hz_to_dmc_period(uint32_t clock_hz, uint32_t rate_hz) {
 
 /* ---- Channel registers ---- */
 
-static bool mojo8_pan_is_valid(mojo8_audio_pan_t pan) {
+bool mojo8_pan_is_valid(mojo8_audio_pan_t pan) {
     return pan == MOJO8_PAN_CENTER || pan == MOJO8_PAN_LEFT || pan == MOJO8_PAN_RIGHT ||
            pan == MOJO8_PAN_OFF;
+}
+
+mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params) {
+    if ((params->duty != MOJO8_DUTY_12_5 && params->duty != MOJO8_DUTY_25 &&
+         params->duty != MOJO8_DUTY_50 && params->duty != MOJO8_DUTY_75) ||
+        !mojo8_pan_is_valid(params->pan)) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (params->timer_period > MOJO8_AUDIO_MAX_TIMER_11BIT ||
+        params->envelope.volume_or_period > MOJO8_MAX_VOLUME || params->sweep.period > 7U ||
+        params->sweep.shift > 7U) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params) {
+    if (!mojo8_pan_is_valid(params->pan)) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (params->timer_period > MOJO8_AUDIO_MAX_TIMER_11BIT ||
+        params->linear_reload > MOJO8_MAX_LINEAR_RELOAD) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params) {
+    if ((params->mode != MOJO8_NOISE_LONG && params->mode != MOJO8_NOISE_SHORT) ||
+        !mojo8_pan_is_valid(params->pan)) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (params->timer_period == 0U || params->envelope.volume_or_period > MOJO8_MAX_VOLUME) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_dmc_play_check(const mojo8_dmc_play_t* play, size_t memory_size) {
+    if (!mojo8_pan_is_valid(play->pan)) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (play->timer_period == 0U || play->sample_length == 0U ||
+        play->sample_offset > memory_size ||
+        play->sample_length > memory_size - play->sample_offset) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    return MOJO8_OK;
 }
 
 /* Disabling a channel clears its length counter, as writing $4015 does. */
@@ -345,15 +378,9 @@ mojo8_status_t mojo8_audio_set_pulse(
     if (ch >= ctx->config.audio.pulse_channels) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
-    if ((params->duty != MOJO8_DUTY_12_5 && params->duty != MOJO8_DUTY_25 &&
-         params->duty != MOJO8_DUTY_50 && params->duty != MOJO8_DUTY_75) ||
-        !mojo8_pan_is_valid(params->pan)) {
-        return MOJO8_ERR_INVALID_ARG;
-    }
-    if (params->timer_period > MOJO8_AUDIO_MAX_TIMER_11BIT ||
-        params->envelope.volume_or_period > MOJO8_MAX_VOLUME || params->sweep.period > 7U ||
-        params->sweep.shift > 7U) {
-        return MOJO8_ERR_OUT_OF_RANGE;
+    const mojo8_status_t status = mojo8_pulse_params_check(params);
+    if (status != MOJO8_OK) {
+        return status;
     }
 
     mojo8_pulse_channel_t* c = &ctx->audio.pulse[ch];
@@ -380,12 +407,9 @@ mojo8_status_t mojo8_audio_set_triangle(
     if (ch >= ctx->config.audio.triangle_channels) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
-    if (!mojo8_pan_is_valid(params->pan)) {
-        return MOJO8_ERR_INVALID_ARG;
-    }
-    if (params->timer_period > MOJO8_AUDIO_MAX_TIMER_11BIT ||
-        params->linear_reload > MOJO8_MAX_LINEAR_RELOAD) {
-        return MOJO8_ERR_OUT_OF_RANGE;
+    const mojo8_status_t status = mojo8_triangle_params_check(params);
+    if (status != MOJO8_OK) {
+        return status;
     }
 
     mojo8_triangle_channel_t* c = &ctx->audio.triangle[ch];
@@ -408,12 +432,9 @@ mojo8_status_t mojo8_audio_set_noise(
     if (ch >= ctx->config.audio.noise_channels) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
-    if ((params->mode != MOJO8_NOISE_LONG && params->mode != MOJO8_NOISE_SHORT) ||
-        !mojo8_pan_is_valid(params->pan)) {
-        return MOJO8_ERR_INVALID_ARG;
-    }
-    if (params->timer_period == 0U || params->envelope.volume_or_period > MOJO8_MAX_VOLUME) {
-        return MOJO8_ERR_OUT_OF_RANGE;
+    const mojo8_status_t status = mojo8_noise_params_check(params);
+    if (status != MOJO8_OK) {
+        return status;
     }
 
     mojo8_noise_channel_t* c = &ctx->audio.noise[ch];
@@ -480,13 +501,9 @@ mojo8_status_t mojo8_audio_dmc_start(
     if (ch >= ctx->config.audio.dmc_channels) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
-    if (!mojo8_pan_is_valid(play->pan)) {
-        return MOJO8_ERR_INVALID_ARG;
-    }
-    const size_t capacity = ctx->audio.layout.dmc_memory_size;
-    if (play->timer_period == 0U || play->sample_length == 0U || play->sample_offset > capacity ||
-        play->sample_length > capacity - play->sample_offset) {
-        return MOJO8_ERR_OUT_OF_RANGE;
+    const mojo8_status_t status = mojo8_dmc_play_check(play, ctx->audio.layout.dmc_memory_size);
+    if (status != MOJO8_OK) {
+        return status;
     }
 
     mojo8_dmc_channel_t* c = &ctx->audio.dmc[ch];

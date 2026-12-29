@@ -27,6 +27,7 @@ add_library(
   src/mojo8_context.c
   src/mojo8_video.c
   src/mojo8_audio.c
+  src/mojo8_state.c
 )
 add_library(mojo8::mojo8 ALIAS mojo8)
 

@@ -37,7 +37,7 @@ Terms used below:
 | `enable_filter` | `true` for filtered bipolar output, `false` for the raw mix (section 10) |
 | `on_dmc_finish`, `callback_user_data` | Optional |
 
-The combined size of all audio allocations must also fit in `size_t`.
+The combined size of all audio allocations, and the size of the [serialized state](state-spec.md), must also fit in `size_t`.
 
 ### 2.1 Memory
 
@@ -249,7 +249,7 @@ The held level matters: in the nonlinear mixer, a high DMC level makes triangle 
 When a non-looping sample started with `irq_enabled` applies its last bit, the APU calls `on_dmc_finish(ctx, channel_index, user_data)` at that exact cycle. (The 2A03 raises its interrupt slightly earlier, when it fetches the last byte.) The channel is already inactive, so a callback that starts another sample continues without a gap.
 
 * Callbacks may call any other `mojo8_audio_*` function. Channel changes apply from the next cycle. `mojo8_audio_set_muted()` applies from the next PCM frame, so the frame in progress is still written as it was.
-* During `mojo8_audio_render()`, calling `mojo8_reset()` or a nested `mojo8_audio_render()` on the same context returns `MOJO8_ERR_INVALID_ARG` and changes nothing.
+* During `mojo8_audio_render()`, calling `mojo8_reset()`, `mojo8_state_save()`, `mojo8_state_load()`, or a nested `mojo8_audio_render()` on the same context returns `MOJO8_ERR_INVALID_ARG` and changes nothing.
 * `mojo8_destroy()` must not be called from a callback. It returns no status, so the APU cannot reject the call.
 * `mojo8_audio_dmc_stop()` never raises the callback. If several samples end on the same cycle, stopping or restarting one from an earlier callback cancels its pending call.
 

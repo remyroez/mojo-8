@@ -28,6 +28,15 @@ struct Mojo8Deleter {
 
 using Mojo8Ptr = std::unique_ptr<mojo8_context_t, Mojo8Deleter>;
 
+/*
+ * A save slot for the active preset. MOJO-8 serializes its own state only, so the host adds the
+ * song position. The scene needs nothing extra: it derives everything from the frame count.
+ */
+struct SaveSlot {
+    std::vector<uint8_t> state; /* Empty while there is no save. */
+    sandbox::ChiptunePlayer music;
+};
+
 struct SandboxHost {
     Mojo8Ptr ctx;
     SDL_Texture* texture = nullptr;
@@ -40,6 +49,9 @@ struct SandboxHost {
     uint16_t width = 0;
     uint16_t height = 0;
     SandboxPreset active_preset{};
+    SaveSlot save_slot;
+    std::string notice;         /* Short message in the window title. */
+    uint64_t notice_end_ms = 0; /* SDL_GetTicks() time at which `notice` disappears. */
     bool muted = false;
 
     void release_media() noexcept {
@@ -55,6 +67,8 @@ struct SandboxHost {
 
     bool load_preset(SDL_Window* window, SDL_Renderer* renderer, PresetId preset_id) {
         release_media();
+        save_slot.state.clear(); /* A state only fits the config it was saved with. */
+        notice.clear();
 
         SandboxPreset preset = sandbox::make_preset(preset_id);
         preset.config.video.on_scanline = sandbox::DemoScene::on_scanline;
@@ -167,6 +181,58 @@ struct SandboxHost {
         return true;
     }
 
+    void save_state(SDL_Window* window) {
+        save_slot.state.resize(mojo8_state_size(ctx.get()));
+        const mojo8_status_t status = mojo8_state_save(
+            ctx.get(), save_slot.state.data(), save_slot.state.size(), nullptr
+        );
+        if (status != MOJO8_OK) {
+            std::fprintf(stderr, "mojo8_state_save failed: %d\n", static_cast<int>(status));
+            save_slot.state.clear();
+            show_notice(window, "SAVE FAILED");
+            return;
+        }
+        save_slot.music = music;
+        show_notice(window, "STATE SAVED");
+    }
+
+    void load_state(SDL_Window* window) {
+        if (save_slot.state.empty()) {
+            show_notice(window, "NO SAVED STATE");
+            return;
+        }
+        const mojo8_status_t status =
+            mojo8_state_load(ctx.get(), save_slot.state.data(), save_slot.state.size());
+        if (status != MOJO8_OK) {
+            std::fprintf(stderr, "mojo8_state_load failed: %d\n", static_cast<int>(status));
+            show_notice(window, "LOAD FAILED");
+            return;
+        }
+        music = save_slot.music;
+        /* Drop audio rendered before the load so that the restored song is heard at once. */
+        if (!SDL_ClearAudioStream(audio_stream)) {
+            /* The load itself succeeded; the old audio just plays to its end first. */
+            std::fprintf(stderr, "Warning: SDL_ClearAudioStream failed: %s\n", SDL_GetError());
+            show_notice(window, "STATE LOADED, AUDIO NOT CLEARED");
+            return;
+        }
+        show_notice(window, "STATE LOADED");
+    }
+
+    void show_notice(SDL_Window* window, const char* text) {
+        constexpr uint64_t k_notice_ms = 1500U;
+        notice = text;
+        notice_end_ms = SDL_GetTicks() + k_notice_ms;
+        update_title(window);
+    }
+
+    void expire_notice(SDL_Window* window) {
+        if (!notice.empty() && SDL_GetTicks() >= notice_end_ms) {
+            notice.clear();
+            update_title(window);
+        }
+    }
+
     /* Converts the palette-index framebuffer to XRGB8888 through the host-owned palette. */
     void convert_indices() {
         const auto& palette = active_preset.master_palette;
@@ -183,7 +249,10 @@ struct SandboxHost {
         title += active_preset.name;
         title += " (" + std::to_string(width) + "x" + std::to_string(height) + ")";
         title += muted ? " [MUTED]" : " [AUDIO ON]";
-        title += " | [1] Console-8  [2] Handheld-8  [3] Master-8  [M] Mute";
+        if (!notice.empty()) {
+            title += " [" + notice + "]";
+        }
+        title += " | [1] Console-8  [2] Handheld-8  [3] Master-8  [M] Mute  [F5] Save  [F8] Load";
         SDL_SetWindowTitle(window, title.c_str());
     }
 };
@@ -255,6 +324,12 @@ int main() {
                     mojo8_audio_set_muted(host.ctx.get(), host.muted);
                     host.update_title(window);
                     break;
+                case SDLK_F5:
+                    host.save_state(window);
+                    break;
+                case SDLK_F8:
+                    host.load_state(window);
+                    break;
                 default:
                     break;
                 }
@@ -264,6 +339,8 @@ int main() {
         if (!running) {
             break;
         }
+
+        host.expire_notice(window);
 
         mojo8_step_frame(host.ctx.get());
         host.scene.update(host.ctx.get());

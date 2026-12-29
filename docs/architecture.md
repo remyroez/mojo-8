@@ -45,7 +45,13 @@ The APU simulates every channel cycle by cycle from the configured clock, averag
 
 [`docs/audio-spec.md`](audio-spec.md) is the authoritative specification of the channels, mixers, filter, and timing.
 
-## 6. Host Integration Model
+## 6. State Serialization
+
+`mojo8_state_save()` and `mojo8_state_load()` convert the complete runtime state of a context to and from a portable, versioned byte format. The size is constant for a given config, neither function allocates, and a failed load leaves the context unchanged, which makes them suitable for save states, rewind, and rollback. Callbacks, the allocator, and mute stay under the host's control and are not part of a state.
+
+[`docs/state-spec.md`](state-spec.md) is the authoritative specification of the format and its validation rules.
+
+## 7. Host Integration Model
 
 ### SDL3 Host (`examples/sdl3_sandbox/`)
 1. Fill a `mojo8_config_t` (the sandbox uses its own presets) and create a `mojo8_context_t` with `mojo8_create()`.
@@ -57,9 +63,9 @@ The APU simulates every channel cycle by cycle from the configured clock, averag
 ### libretro Core (Planned Host)
 * `retro_get_system_av_info`: `width`, `height`, and `sample_rate` come from `mojo8_config_t`; the frame rate comes from the host.
 * `retro_run`: steps game logic + `mojo8_step_frame()`, renders palette indices, converts them with the host master palette (to `XRGB8888` or `RGB565`) for `video_cb`, renders PCM to `audio_batch_cb`.
-* `retro_serialize` / `retro_unserialize`: planned snapshot of `mojo8_context_t` state. VRAM, channel state, and DMC RAM are flat arrays that contain no pointers, so they can be copied as they are.
+* `retro_serialize_size` / `retro_serialize` / `retro_unserialize`: map to `mojo8_state_size()`, `mojo8_state_save()`, and `mojo8_state_load()`. The core appends its own game state. See the [state serialization specification](state-spec.md#22-libretro).
 
-## 7. Development Roadmap
+## 8. Development Roadmap
 
 1. **Phase 0 — Foundation (Done)**
    * Pure C11 build, Nix Flake reproducibility, `mojo8_config_t` validation, palette-index output, deterministic integer pulse synthesizer, SDL3 sandbox, CTest suite.
@@ -67,5 +73,6 @@ The APU simulates every channel cycle by cycle from the configured clock, averag
    * Uncompressed pattern tables, nametables with four mirroring modes and hardware scrolling, block (attribute) tables, BG/OBJ palettes with transparent index 0, OAM evaluation with per-scanline limit and overflow flag, 8×8 / 8×16 sprites, sprite 0 hit, and scanline callbacks. See the [video specification](video-spec.md).
 3. **Phase 2 — Authentic 8-bit Audio Pipeline (APU/PSG, Done)**
    * Any number of Pulse (duty, envelope, sweep, length counter), Triangle (32-step, linear counter), Noise (15-bit LFSR with long and short modes), and DMC (1-bit DPCM) channels, 4-step / 5-step frame sequencer, NES nonlinear and linear mixers, per-channel panning, and high-pass / low-pass filtering. See the [audio specification](audio-spec.md).
-4. **Phase 3 — Ecosystem & Integration (Next)**
-   * State serialization API (save states / rewind), C ABI stability checks, libretro reference sample.
+4. **Phase 3 — Ecosystem & Integration (In Progress)**
+   * Done: state serialization API for save states, rewind, and rollback. See the [state serialization specification](state-spec.md).
+   * Next: C ABI stability checks, libretro reference sample.

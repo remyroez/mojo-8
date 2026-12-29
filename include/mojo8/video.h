@@ -55,8 +55,8 @@ typedef void (*mojo8_sprite0_hit_cb)(mojo8_context_t* ctx, uint16_t x, uint16_t 
 
 /*
  * Callbacks may call any mojo8_video_* setter or getter. They must not call mojo8_destroy().
- * mojo8_reset() and a nested mojo8_video_render() on the same context fail with
- * MOJO8_ERR_INVALID_ARG.
+ * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_video_render() on the
+ * same context fail with MOJO8_ERR_INVALID_ARG.
  */
 typedef struct mojo8_video_config {
     uint16_t width;

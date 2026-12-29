@@ -9,6 +9,7 @@
 
 * **Pure C11 Core (`mojo8`)**: Zero external dependencies, no hidden global state, deterministic integer timing, and a clean C ABI easy to bind from C++, Rust, Zig, Lua, Go, Python, or WebAssembly.
 * **Host-Agnostic Output**: MOJO-8 renders raw **8-bit palette-index framebuffers (`uint8_t`)** and raw `int16_t` PCM audio buffers. Master palettes, RGB pixel conversion, windowing, input, shaders, and audio devices belong entirely to the host (e.g., **SDL3**, **libretro / RetroArch**, or a custom game engine).
+* **Save States Built In**: The complete video and audio state serializes to a portable, validated byte format without any allocation, ready for save states, rewind, and rollback. See the [state specification](docs/state-spec.md).
 * **Configurable 8-bit Constraints**: Hosts define authentic limits through `mojo8_config_t`: resolution, tile & attribute-cell granularity, palette size, BG/OBJ sub-palettes, OAM & per-scanline sprite limits, and APU/PSG clock, channel layout, and mixer.
 * **No Bundled Hardware Presets**: MOJO-8 does not include built-in hardware profiles, presets, or master palettes. See the [SDL3 sandbox](examples/sdl3_sandbox/README.md) for sample presets you can copy and adapt.
 
@@ -23,6 +24,7 @@ mojo-8/
 ├── docs/architecture.md    # Hardware constraint architecture & roadmap
 ├── docs/video-spec.md      # Video PPU specification
 ├── docs/audio-spec.md      # Audio APU specification
+├── docs/state-spec.md      # Save state format specification
 ├── flake.nix               # Reproducible Nix dev shell (CMake, Ninja, SDL3, clang-tools)
 └── CMakePresets.json       # debug / release / sanitize build presets
 ```

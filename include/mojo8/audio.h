@@ -61,8 +61,8 @@ typedef enum mojo8_noise_mode {
  * mojo8_audio_set_muted() on the next PCM frame.
  *
  * The callback may call any other mojo8_audio_* function. It must not call mojo8_destroy().
- * mojo8_reset() and a nested mojo8_audio_render() on the same context fail with
- * MOJO8_ERR_INVALID_ARG.
+ * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_audio_render() on the
+ * same context fail with MOJO8_ERR_INVALID_ARG.
  */
 typedef void (*mojo8_dmc_finish_cb)(mojo8_context_t* ctx, uint8_t channel_index, void* user_data);
 

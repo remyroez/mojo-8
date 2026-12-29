@@ -169,7 +169,7 @@ mojo8_status_t mojo8_video_get_nametable_size(
 
 /* ---- Pattern tables ---- */
 
-static bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit) {
+bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit) {
     for (size_t i = 0; i < count; ++i) {
         if (values[i] >= limit) {
             return false;
@@ -281,11 +281,7 @@ mojo8_status_t mojo8_video_set_bg_pattern_table(mojo8_context_t* ctx, uint8_t ta
     return MOJO8_OK;
 }
 
-mojo8_status_t mojo8_video_set_mirroring(mojo8_context_t* ctx, mojo8_mirroring_t mirroring) {
-    if (ctx == NULL) {
-        return MOJO8_ERR_INVALID_ARG;
-    }
-
+mojo8_status_t mojo8_mirroring_check(const mojo8_video_config_t* cfg, mojo8_mirroring_t mirroring) {
     uint8_t required = 0U;
     switch (mirroring) {
     case MOJO8_MIRROR_HORIZONTAL:
@@ -301,8 +297,16 @@ mojo8_status_t mojo8_video_set_mirroring(mojo8_context_t* ctx, mojo8_mirroring_t
     default:
         return MOJO8_ERR_INVALID_ARG;
     }
-    if (ctx->config.video.nametable_count < required) {
-        return MOJO8_ERR_OUT_OF_RANGE;
+    return cfg->nametable_count < required ? MOJO8_ERR_OUT_OF_RANGE : MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_set_mirroring(mojo8_context_t* ctx, mojo8_mirroring_t mirroring) {
+    if (ctx == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_status_t status = mojo8_mirroring_check(&ctx->config.video, mirroring);
+    if (status != MOJO8_OK) {
+        return status;
     }
     ctx->video.mirroring = mirroring;
     return MOJO8_OK;
@@ -445,17 +449,30 @@ mojo8_status_t mojo8_video_set_sprite_offset(
     return MOJO8_OK;
 }
 
+mojo8_status_t mojo8_sprite_check(const mojo8_video_config_t* cfg, const mojo8_sprite_t* sprite) {
+    if ((sprite->flags & ~MOJO8_SPRITE_FLAGS_ALL) != 0) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (sprite->palette >= cfg->obj_palette_count ||
+        sprite->tile_index >= cfg->tiles_per_pattern_table) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    return MOJO8_OK;
+}
+
 mojo8_status_t mojo8_video_set_sprite(
     mojo8_context_t* ctx,
     uint16_t sprite_index,
     const mojo8_sprite_t* sprite
 ) {
-    if (ctx == NULL || sprite == NULL || (sprite->flags & ~MOJO8_SPRITE_FLAGS_ALL) != 0) {
+    if (ctx == NULL || sprite == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
-    const mojo8_video_config_t* cfg = &ctx->config.video;
-    if (sprite_index >= cfg->max_sprites || sprite->palette >= cfg->obj_palette_count ||
-        sprite->tile_index >= cfg->tiles_per_pattern_table) {
+    const mojo8_status_t status = mojo8_sprite_check(&ctx->config.video, sprite);
+    if (status != MOJO8_OK) {
+        return status;
+    }
+    if (sprite_index >= ctx->config.video.max_sprites) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
     ctx->video.sprites[sprite_index] = *sprite;

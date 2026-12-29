@@ -52,7 +52,17 @@ See the [root README](../../README.md#quick-start) for building without Nix.
 | `2` | Switch to **Handheld-8** |
 | `3` | Switch to **Master-8** |
 | `M` | Toggle audio mute |
+| `F5` | Save the current state (one slot, kept in memory) |
+| `F8` | Load the saved state |
 | `Esc` | Quit |
+
+Switching presets clears the save slot, because a state only loads into a context with the same config. Mute is a host setting, so loading a state does not change it.
+
+### How Save and Load Work
+
+`F5` calls `mojo8_state_save()` and copies the song sequencer from [`demo_audio.hpp`](demo_audio.hpp), whose position lives in the host rather than in MOJO-8. The demo scene derives everything from `mojo8_get_frame_count()`, so it needs no copy of its own.
+
+`F8` calls `mojo8_state_load()`, restores the sequencer, and clears the SDL audio stream so that audio queued before the load is not heard. See the [state serialization specification](../../docs/state-spec.md).
 
 ## Preset Specifications
 

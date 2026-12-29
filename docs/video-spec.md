@@ -36,7 +36,7 @@ Terms used below:
 | `obj_palette_count`, `max_sprites_per_scanline` | `>= 1` unless `max_sprites` is `0` |
 | `on_scanline`, `on_sprite0_hit`, `callback_user_data` | Optional |
 
-Every VRAM size computed from these fields must also fit in `size_t`.
+Every VRAM size computed from these fields, and the size of the [serialized state](state-spec.md), must also fit in `size_t`.
 
 ## 3. VRAM
 
@@ -215,7 +215,7 @@ for y in 0 .. height - 1:
 * **`on_sprite0_hit`** runs at most once per frame. It receives the position of the hit but runs after that scanline is complete, so its changes affect line `y + 1` and later.
 * Changes made by callbacks persist after the frame. A split-screen effect must restore its first setting, typically at `y == 0`.
 * Callbacks may call any `mojo8_video_*` setter or getter.
-* During `mojo8_video_render()`, calling `mojo8_reset()` or a nested `mojo8_video_render()` on the same context returns `MOJO8_ERR_INVALID_ARG` and changes nothing.
+* During `mojo8_video_render()`, calling `mojo8_reset()`, `mojo8_state_save()`, `mojo8_state_load()`, or a nested `mojo8_video_render()` on the same context returns `MOJO8_ERR_INVALID_ARG` and changes nothing.
 * `mojo8_destroy()` must not be called from a callback. It returns no status, so the PPU cannot reject the call.
 * The status flags stay readable through `mojo8_video_get_status()` until the next render or reset.
 * `mojo8_video_render()` does not advance the frame counter; that is the job of `mojo8_step_frame()`.

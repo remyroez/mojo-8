@@ -1906,6 +1906,797 @@ static void test_audio(uint8_t channels) {
     mojo8_destroy(b);
 }
 
+/* ---- State format v1 (docs/state-spec.md, section 4) ----
+ * Use the public API and independently computed wire offsets for scene_config().
+ * The two nametables have 3x2 tiles and 3x2 attribute cells each. */
+enum {
+    STATE_PATTERNS = 103,
+    STATE_TILES = STATE_PATTERNS + 2 * 5 * 64,
+    STATE_BLOCKS = STATE_TILES + 2 * 6 * 2,
+    STATE_BG = STATE_BLOCKS + 2 * 6,
+    STATE_OBJ = STATE_BG + 4 * 4,
+    STATE_OAM = STATE_OBJ + 4 * 4,
+    STATE_AUDIO = STATE_OAM + 4 * 8,
+    STATE_FILTER = STATE_AUDIO + 9,
+    STATE_PULSE = STATE_AUDIO + 73,
+    STATE_TRIANGLE = STATE_PULSE + 2 * 30,
+    STATE_NOISE = STATE_TRIANGLE + 19,
+    STATE_DMC = STATE_NOISE + 2 * 22,
+    STATE_RAM = STATE_DMC + 39,
+    STATE_BYTES = STATE_RAM + 16,
+    STATE_SAMPLES = 223
+};
+
+static void state_put(uint8_t* dst, size_t bytes, uint64_t value) {
+    for (size_t i = 0U; i < bytes; ++i) {
+        dst[i] = (uint8_t)value;
+        value >>= 8U;
+    }
+}
+
+static uint64_t state_get(const uint8_t* src, size_t bytes) {
+    uint64_t value = 0U;
+    while (bytes > 0U) {
+        value = (value << 8U) | src[--bytes];
+    }
+    return value;
+}
+
+/* Independent, bit-at-a-time IEEE CRC-32. Skip the checksum itself. */
+static uint32_t state_crc(const uint8_t* data, size_t size) {
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0U; i < size; ++i) {
+        if (i >= 20U && i < 24U) {
+            continue;
+        }
+        crc ^= data[i];
+        for (unsigned bit = 0U; bit < 8U; ++bit) {
+            crc = (crc >> 1U) ^ ((crc & 1U) ? UINT32_C(0xEDB88320) : 0U);
+        }
+    }
+    return crc ^ UINT32_MAX;
+}
+
+static void state_reseal(uint8_t* data, size_t size) {
+    state_put(data + 20, 4U, state_crc(data, size));
+}
+
+typedef struct {
+    uint8_t pixels[WIDTH * HEIGHT];
+    int16_t pcm[2 * STATE_SAMPLES];
+    mojo8_video_status_t status;
+    uint64_t frame;
+    uint32_t events[HEIGHT + 2]; /* Scanlines, sprite 0 hit, DMC finish in callback order. */
+    size_t count;
+} state_frame_t;
+
+typedef struct {
+    state_frame_t* output;
+    const uint8_t* probe;
+    size_t sample;
+} state_host_t;
+
+static void state_event(mojo8_context_t* ctx, state_host_t* host, uint32_t event) {
+    state_frame_t* out = host->output;
+    CHECK(out != NULL && out->count < HEIGHT + 2U);
+    out->events[out->count++] = event;
+    if (host->probe != NULL) {
+        /* Use a complete, valid snapshot so only the render guard can reject it. */
+        uint8_t buffer[STATE_BYTES];
+        memset(buffer, 0xA5, sizeof(buffer));
+        size_t written = SIZE_MAX;
+        CHECK(mojo8_state_save(ctx, buffer, sizeof(buffer), &written) == MOJO8_ERR_INVALID_ARG);
+        CHECK(written == SIZE_MAX);
+        for (size_t i = 0U; i < sizeof(buffer); ++i) {
+            CHECK(buffer[i] == 0xA5U);
+        }
+        CHECK(mojo8_state_load(ctx, host->probe, STATE_BYTES) == MOJO8_ERR_INVALID_ARG);
+    }
+}
+
+static void state_scanline(mojo8_context_t* ctx, uint16_t y, void* user_data) {
+    state_event(ctx, user_data, y);
+    if (y == HEIGHT / 2) {
+        const uint32_t scroll = WIDTH + 5U * (uint32_t)mojo8_get_frame_count(ctx);
+        CHECK(mojo8_video_set_bg_scroll(ctx, scroll, 3U) == MOJO8_OK);
+    }
+}
+
+static void state_hit(mojo8_context_t* ctx, uint16_t x, uint16_t y, void* user_data) {
+    state_event(ctx, user_data, UINT32_C(0x10000) | ((uint32_t)y << 8U) | x);
+}
+
+static void state_finish(mojo8_context_t* ctx, uint8_t ch, void* user_data) {
+    state_host_t* host = user_data;
+    CHECK(ch == 0U && !mojo8_audio_dmc_is_active(ctx, ch));
+    state_event(ctx, host, UINT32_C(0x20000) | (uint32_t)host->sample);
+}
+
+static mojo8_config_t state_config(state_host_t* host) {
+    mojo8_config_t cfg = scene_config();
+    cfg.video.on_scanline = state_scanline;
+    cfg.video.on_sprite0_hit = state_hit;
+    cfg.video.callback_user_data = host;
+    cfg.audio.on_dmc_finish = state_finish;
+    cfg.audio.callback_user_data = host;
+    cfg.audio.noise_channels = 2U;
+    cfg.audio.dmc_memory_bytes = STATE_BYTES - STATE_RAM;
+    return cfg;
+}
+
+static void state_start(mojo8_context_t* ctx, mojo8_sprite_mode_t mode) {
+    const mojo8_video_mask_t mask = {true, true, true, true};
+    CHECK(mojo8_video_set_mask(ctx, &mask) == MOJO8_OK);
+    CHECK(mojo8_video_set_mirroring(ctx, MOJO8_MIRROR_VERTICAL) == MOJO8_OK);
+    CHECK(mojo8_video_set_bg_scroll(ctx, UINT32_MAX, 2U) == MOJO8_OK);
+    CHECK(mojo8_video_set_sprite_offset(ctx, -2, -1) == MOJO8_OK);
+    CHECK(mojo8_video_set_sprite_mode(ctx, mode) == MOJO8_OK);
+    CHECK(mojo8_video_set_obj_pattern_table(ctx, 1U) == MOJO8_OK);
+    CHECK(mojo8_video_set_bg_palette(ctx, 1U, obj_colors, 4U) == MOJO8_OK);
+    const uint16_t tiles[] = {1U, 2U, 3U, 3U, 2U, 1U};
+    const uint8_t blocks[] = {1U, 0U, 1U, 0U, 1U, 0U};
+    for (uint8_t nt = 0U; nt < 2U; ++nt) {
+        CHECK(mojo8_video_write_nametable_tiles(ctx, nt, tiles, 6U) == MOJO8_OK);
+    }
+    CHECK(mojo8_video_write_nametable_blocks(ctx, 1U, blocks, 6U) == MOJO8_OK);
+    solid_tile(ctx, 1U, 2U, 2U);
+    solid_tile(ctx, 1U, 3U, 3U);
+    for (uint16_t i = 0U; i < 4U; ++i) {
+        put_sprite(ctx, i, (uint16_t)(12U + 6U * i), 2U, 3U, MOJO8_SPRITE_FLAG_FLIP_V);
+    }
+
+    const mojo8_pulse_params_t p = {
+        .enabled = true, .timer_period = 253U, .duty = MOJO8_DUTY_25, .pan = MOJO8_PAN_LEFT,
+        .envelope = {.volume_or_period = 1U, .restart = true},
+        .sweep = {.enabled = true, .period = 1U, .shift = 3U, .negate = true,
+                  .ones_complement = true, .reload = true},
+        .length_enabled = true, .length_counter = 8U, .reload_length = true, .reset_phase = true,
+    };
+    mojo8_pulse_params_t second = pulse(507U, MOJO8_DUTY_50);
+    second.pan = MOJO8_PAN_RIGHT;
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    CHECK(mojo8_audio_set_pulse(ctx, 1U, &second) == MOJO8_OK);
+    const mojo8_triangle_params_t t = {
+        .enabled = true, .timer_period = 126U,
+        .linear_enabled = true, .linear_reload = 12U, .reload_linear = true,
+        .length_enabled = true, .length_counter = 7U, .reload_length = true,
+    };
+    CHECK(mojo8_audio_set_triangle(ctx, 0U, &t) == MOJO8_OK);
+    mojo8_noise_params_t n = {
+        .enabled = true, .timer_period = 101U, .mode = MOJO8_NOISE_LONG,
+        .envelope = {.volume_or_period = 2U, .restart = true},
+        .length_enabled = true, .length_counter = 5U, .reload_length = true,
+    };
+    CHECK(mojo8_audio_set_noise(ctx, 0U, &n) == MOJO8_OK);
+    n.mode = MOJO8_NOISE_SHORT;
+    n.pan = MOJO8_PAN_RIGHT;
+    n.timer_period = 79U;
+    CHECK(mojo8_audio_set_noise(ctx, 1U, &n) == MOJO8_OK);
+    const uint8_t ram[] = {
+        0x15, 0x67, 0x55, 0xFF, 0x21, 0x84, 0xBE, 0x39,
+        0xA3, 0xA2, 0x7F, 0xE5, 0xDB, 0x42, 0xEE, 0xB3,
+    };
+    const mojo8_dmc_play_t play = {
+        .timer_period = 367U, .sample_offset = 4U, .sample_length = 12U,
+        .irq_enabled = true, .pan = MOJO8_PAN_LEFT,
+    };
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 0U, ram, sizeof(ram)) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_set_level(ctx, 0U, 63U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_start(ctx, 0U, &play) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_set_pan(ctx, 0U, MOJO8_PAN_RIGHT) == MOJO8_OK);
+}
+
+static void state_render(mojo8_context_t* ctx, state_frame_t* out) {
+    const mojo8_config_t* cfg = mojo8_get_config(ctx);
+    state_host_t* host = cfg->video.callback_user_data;
+    CHECK(cfg->video.on_scanline == state_scanline && cfg->video.on_sprite0_hit == state_hit);
+    CHECK(cfg->audio.on_dmc_finish == state_finish && cfg->audio.callback_user_data == host);
+    CHECK(mojo8_state_size(ctx) == STATE_BYTES);
+    CHECK(mojo8_step_frame(ctx) == MOJO8_OK);
+    *out = (state_frame_t){.frame = mojo8_get_frame_count(ctx)};
+    host->output = out;
+    CHECK(mojo8_video_render(ctx, out->pixels, WIDTH) == MOJO8_OK);
+    CHECK(mojo8_video_get_status(ctx, &out->status) == MOJO8_OK);
+    /* Record the exact sample containing the finish callback. */
+    for (size_t i = 0U; i < STATE_SAMPLES; ++i) {
+        host->sample = i;
+        CHECK(mojo8_audio_render(ctx, out->pcm + i * cfg->audio.output_channels, 1U) == MOJO8_OK);
+    }
+    host->output = NULL;
+}
+
+static void state_compare_frame(mojo8_context_t* ctx, const state_frame_t* expected) {
+    state_frame_t actual;
+    state_render(ctx, &actual);
+    CHECK(actual.frame == expected->frame);
+    CHECK(actual.status.sprite_0_hit == expected->status.sprite_0_hit);
+    CHECK(actual.status.sprite_overflow == expected->status.sprite_overflow);
+    CHECK(actual.count == expected->count);
+    CHECK(memcmp(actual.events, expected->events, actual.count * sizeof(actual.events[0])) == 0);
+    CHECK(memcmp(actual.pixels, expected->pixels, sizeof(actual.pixels)) == 0);
+    CHECK(memcmp(actual.pcm, expected->pcm, sizeof(actual.pcm)) == 0);
+}
+
+static void state_compare_bytes(mojo8_context_t* ctx, const uint8_t* expected) {
+    uint8_t actual[STATE_BYTES];
+    CHECK(mojo8_state_save(ctx, actual, sizeof(actual), NULL) == MOJO8_OK);
+    CHECK(memcmp(actual, expected, sizeof(actual)) == 0);
+}
+
+static void test_state_replay(mojo8_sprite_mode_t mode) {
+    state_host_t first = {0}, second = {0};
+    allocation_log_t a = {.fail_at = SIZE_MAX}, b = {.fail_at = SIZE_MAX};
+    mojo8_config_t cfg = state_config(&first);
+    cfg.allocator = (mojo8_allocator_t){test_alloc, test_free, &a};
+    mojo8_context_t* original = create_scene(&cfg);
+    cfg = state_config(&second);
+    cfg.allocator = (mojo8_allocator_t){test_alloc, test_free, &b};
+    mojo8_context_t* fresh = create_context(&cfg);
+    const size_t allocations = a.allocations;
+    CHECK(allocations > 0U && b.allocations == allocations);
+    CHECK(mojo8_state_size(NULL) == 0U);
+    CHECK(mojo8_state_size(original) == STATE_BYTES);
+
+    state_start(original, mode);
+    state_frame_t scratch;
+    for (unsigned i = 0U; i < 3U; ++i) {
+        state_render(original, &scratch);
+    }
+    check_status(original, true, true);
+    CHECK(mojo8_audio_dmc_is_active(original, 0U));
+
+    /* A host can append its own bytes and pass an unaligned sub-buffer. */
+    uint8_t storage[1 + STATE_BYTES + 17];
+    uint8_t* saved = storage + 1;
+    memset(storage, 0xA5, sizeof(storage));
+    size_t written = 0U;
+    CHECK(mojo8_state_save(original, saved, sizeof(storage) - 1U, &written) == MOJO8_OK);
+    CHECK(written == STATE_BYTES && storage[0] == 0xA5U);
+    for (size_t i = written + 1U; i < sizeof(storage); ++i) {
+        CHECK(storage[i] == 0xA5U);
+    }
+    CHECK(memcmp(saved, "MOJO8ST", 8U) == 0);
+    CHECK(state_get(saved + 8, 4U) == 1U && state_get(saved + 12, 8U) == written);
+    CHECK(state_get(saved + 20, 4U) == state_crc(saved, written));
+    /* Pin the field order independently of the writer used for config matching. */
+    const uint8_t config_v1[] = {
+        24, 0, 16, 0, 8, 8, 10, 9, 32, 0, 4, 4, 4, 2, 5, 0, 2, 4, 0, 3,
+        0x44, 0xAC, 0, 0, 0x4D, 0x4F, 0x1B, 0, /* 44100 Hz, 1789773 Hz */
+        2, 2, 1, 2, 1, 16, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+    };
+    CHECK(sizeof(config_v1) == 44U && memcmp(saved + 24, config_v1, sizeof(config_v1)) == 0);
+    CHECK(state_get(saved + 68, 8U) == 3U && saved[93] == mode);
+    CHECK(state_get(saved + 84, 4U) == UINT32_MAX - 1U);
+    CHECK(saved[101] == 1U && saved[102] == 1U);
+    CHECK(state_get(saved + STATE_AUDIO, 4U) != 0U);
+    CHECK(state_get(saved + STATE_AUDIO + 4, 4U) != 0U && saved[STATE_AUDIO + 8] == 3U);
+    CHECK(state_get(saved + STATE_FILTER + 24, 8U) != 0U);
+    CHECK(state_get(saved + STATE_FILTER + 56, 8U) != 0U);
+    CHECK(state_get(saved + STATE_PULSE + 1, 2U) == 221U); /* Sweep clocked. */
+    CHECK(saved[STATE_PULSE + 21] == 14U && saved[STATE_PULSE + 27] == 7U);
+    CHECK(saved[STATE_TRIANGLE + 15] != 16U && saved[STATE_TRIANGLE + 17] == 10U);
+    CHECK(state_get(saved + STATE_NOISE + 19, 2U) != 1U);
+    CHECK(state_get(saved + STATE_NOISE + 22 + 19, 2U) != 1U);
+    CHECK(state_get(saved + STATE_DMC + 26, 8U) == 9U);
+    CHECK(saved[STATE_DMC + 34] == 1U && saved[STATE_DMC + 35] == (0x42U >> 1U));
+    CHECK(saved[STATE_DMC + 37] == 1U && saved[STATE_RAM + 15] == 0xB3U);
+
+    /* A host with no callbacks or custom allocator must see identical wire bytes. */
+    cfg.video.on_scanline = NULL;
+    cfg.video.on_sprite0_hit = NULL;
+    cfg.video.callback_user_data = NULL;
+    cfg.audio.on_dmc_finish = NULL;
+    cfg.audio.callback_user_data = NULL;
+    cfg.allocator = (mojo8_allocator_t){0};
+    mojo8_context_t* plain = create_context(&cfg);
+    CHECK(mojo8_state_load(plain, saved, written) == MOJO8_OK);
+    CHECK(mojo8_get_config(plain)->video.on_scanline == NULL);
+    CHECK(mojo8_get_config(plain)->video.on_sprite0_hit == NULL);
+    CHECK(mojo8_get_config(plain)->audio.on_dmc_finish == NULL);
+    state_compare_bytes(plain, saved);
+    mojo8_destroy(plain);
+
+    uint8_t muted_save[STATE_BYTES];
+    CHECK(mojo8_audio_set_muted(original, true) == MOJO8_OK);
+    CHECK(mojo8_state_save(original, muted_save, sizeof(muted_save), NULL) == MOJO8_OK);
+    CHECK(memcmp(muted_save, saved, written) == 0);
+    CHECK(mojo8_audio_set_muted(original, false) == MOJO8_OK);
+
+    state_frame_t reference[4];
+    for (size_t i = 0U; i < 4U; ++i) {
+        state_render(original, &reference[i]);
+        CHECK(reference[i].status.sprite_0_hit && reference[i].status.sprite_overflow);
+        CHECK(reference[i].count == HEIGHT + 1U + (i == 0U ? 1U : 0U));
+        CHECK(reference[i].events[2] == 0x1010AU); /* Hit at (10, 1) after scanline 1. */
+    }
+    CHECK(reference[0].events[HEIGHT + 1] >= 0x20000U);
+    CHECK(memcmp(reference[0].pixels, reference[1].pixels, sizeof(scratch.pixels)) != 0);
+    CHECK(memcmp(reference[0].pcm, reference[1].pcm, sizeof(scratch.pcm)) != 0);
+    uint8_t end[STATE_BYTES];
+    CHECK(mojo8_state_save(original, end, sizeof(end), NULL) == MOJO8_OK);
+    CHECK(!mojo8_audio_dmc_is_active(original, 0U));
+
+    /* Only the fresh run attempts re-entrant saves and loads in all three callbacks. */
+    second.probe = saved;
+    CHECK(mojo8_state_load(fresh, muted_save, sizeof(muted_save)) == MOJO8_OK);
+    CHECK(!mojo8_audio_is_muted(fresh));
+    CHECK(mojo8_get_config(fresh)->video.callback_user_data == &second);
+    CHECK(mojo8_get_config(fresh)->allocator.alloc == test_alloc);
+    CHECK(mojo8_get_config(fresh)->allocator.free == test_free);
+    CHECK(mojo8_get_config(fresh)->allocator.user_data == &b);
+    check_status(fresh, true, true);
+    state_compare_bytes(fresh, saved);
+    for (size_t i = 0U; i < 4U; ++i) {
+        state_compare_frame(fresh, &reference[i]);
+    }
+    state_compare_bytes(fresh, end);
+
+    state_render(original, &scratch);
+    CHECK(mojo8_video_clear_sprites(original) == MOJO8_OK);
+    CHECK(mojo8_audio_set_muted(original, true) == MOJO8_OK);
+    CHECK(mojo8_state_load(original, saved, sizeof(storage) - 1U) == MOJO8_OK);
+    CHECK(mojo8_audio_is_muted(original));
+    CHECK(mojo8_get_config(original)->video.callback_user_data == &first);
+    CHECK(mojo8_get_config(original)->allocator.user_data == &a);
+    state_compare_bytes(original, saved);
+    CHECK(mojo8_audio_set_muted(original, false) == MOJO8_OK);
+    for (size_t i = 0U; i < 4U; ++i) {
+        state_compare_frame(original, &reference[i]);
+    }
+    state_compare_bytes(original, end);
+    CHECK(mojo8_reset(original) == MOJO8_OK && mojo8_state_size(original) == written);
+    CHECK(mojo8_state_load(original, end, written) == MOJO8_OK);
+    state_compare_bytes(original, end); /* Completed DMC, inactive with a valid play descriptor. */
+
+    CHECK(a.allocations == allocations && b.allocations == allocations);
+    CHECK(a.frees == 0U && b.frees == 0U);
+    mojo8_destroy(original);
+    CHECK(a.frees == allocations && b.frees == 0U);
+    mojo8_destroy(fresh);
+    CHECK(b.frees == allocations);
+}
+
+static void test_state_minimal(void) {
+    mojo8_config_t cfg = {
+        .video = {
+            .width = 1U, .height = 1U, .tile_width = 1U, .tile_height = 1U,
+            .attribute_cell_width = 1U, .attribute_cell_height = 1U,
+            .palette_size = 2U, .colors_per_palette = 1U, .bg_palette_count = 1U,
+            .pattern_table_count = 1U, .tiles_per_pattern_table = 1U, .nametable_count = 1U,
+        },
+        .audio = {
+            .sample_rate = 8000U, .clock_hz = 8000U, .output_channels = 1U,
+            .mixer = MOJO8_AUDIO_MIXER_LINEAR, .frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_OFF,
+        },
+    };
+    uint8_t saved[103 + 1 + 2 + 1 + 1 + 73];
+    mojo8_context_t* ctx = create_context(&cfg);
+    CHECK(mojo8_state_size(ctx) == sizeof(saved));
+    CHECK(mojo8_step_frame(ctx) == MOJO8_OK);
+    CHECK(mojo8_video_set_backdrop_color(ctx, 1U) == MOJO8_OK);
+    CHECK(mojo8_video_set_sprite_offset(ctx, INT32_MIN, INT32_MAX) == MOJO8_OK);
+    CHECK(mojo8_state_save(ctx, saved, sizeof(saved), NULL) == MOJO8_OK);
+    CHECK(mojo8_reset(ctx) == MOJO8_OK && mojo8_state_size(ctx) == sizeof(saved));
+    CHECK(mojo8_state_load(ctx, saved, sizeof(saved)) == MOJO8_OK);
+    CHECK(mojo8_get_frame_count(ctx) == 1U);
+    uint8_t pixel = 0U;
+    CHECK(mojo8_video_render(ctx, &pixel, 1U) == MOJO8_OK && pixel == 1U);
+    check_constant(ctx, 16U, 0);
+    uint8_t again[sizeof(saved)];
+    CHECK(mojo8_state_save(ctx, again, sizeof(again), NULL) == MOJO8_OK);
+    CHECK(memcmp(saved, again, sizeof(saved)) == 0);
+    mojo8_destroy(ctx);
+
+    /* With no channels the audio allocations fit. Only the serialized size overflows. */
+    cfg.audio.dmc_memory_bytes = SIZE_MAX - sizeof(saved);
+    CHECK(mojo8_config_validate(&cfg) == MOJO8_OK);
+    ++cfg.audio.dmc_memory_bytes;
+    CHECK(mojo8_config_validate(&cfg) == MOJO8_ERR_INVALID_CONFIG);
+}
+
+/* The incoming state is deliberately different from the live target. Even a
+ * partial write of otherwise valid fields before a late error must be visible. */
+typedef struct {
+    mojo8_context_t* ctx;
+    uint8_t before[STATE_BYTES];
+    uint8_t incoming[STATE_BYTES];
+    state_frame_t next;
+    state_host_t host;
+} state_target_t;
+
+static void state_prepare(state_target_t* target, mojo8_audio_frame_seq_mode_t seq,
+                          uint8_t channels, bool filter) {
+    target->host = (state_host_t){0};
+    mojo8_config_t cfg = state_config(&target->host);
+    cfg.audio.frame_seq_mode = seq;
+    cfg.audio.output_channels = channels;
+    cfg.audio.enable_filter = filter;
+    mojo8_context_t* ctx = create_scene(&cfg);
+    target->ctx = ctx;
+    state_start(ctx, MOJO8_SPRITE_MODE_8X8);
+    state_frame_t scratch;
+    state_render(ctx, &scratch);
+    state_render(ctx, &scratch);
+    CHECK(mojo8_state_save(ctx, target->incoming, STATE_BYTES, NULL) == MOJO8_OK);
+    CHECK(mojo8_state_load(ctx, target->incoming, STATE_BYTES) == MOJO8_OK);
+
+    CHECK(mojo8_video_set_sprite_mode(ctx, MOJO8_SPRITE_MODE_8X16) == MOJO8_OK);
+    CHECK(mojo8_video_set_backdrop_color(ctx, 6U) == MOJO8_OK);
+    solid_tile(ctx, 0U, 2U, 3U);
+    const uint8_t tail = 0x37U;
+    CHECK(mojo8_audio_dmc_write_memory(ctx, 15U, &tail, 1U) == MOJO8_OK);
+    state_render(ctx, &scratch);
+    CHECK(mojo8_state_save(ctx, target->before, STATE_BYTES, NULL) == MOJO8_OK);
+    state_render(ctx, &target->next);
+    CHECK(target->next.count == HEIGHT + 2U);
+    CHECK(mojo8_state_load(ctx, target->before, STATE_BYTES) == MOJO8_OK);
+}
+
+static void state_unchanged(state_target_t* target) {
+    CHECK(!mojo8_audio_is_muted(target->ctx));
+    CHECK(mojo8_get_config(target->ctx)->video.callback_user_data == &target->host);
+    state_compare_bytes(target->ctx, target->before);
+    state_compare_frame(target->ctx, &target->next);
+    CHECK(mojo8_state_load(target->ctx, target->before, STATE_BYTES) == MOJO8_OK);
+}
+
+static void state_reject(state_target_t* target, const uint8_t* data, size_t size,
+                         mojo8_status_t expected, int line, size_t offset) {
+    const mojo8_status_t actual = mojo8_state_load(target->ctx, data, size);
+    if (actual != expected) {
+        fprintf(stderr, "FAIL: %s:%d: offset %zu, size %zu: got %d, expected %d\n",
+                __FILE__, line, offset, size, (int)actual, (int)expected);
+        exit(EXIT_FAILURE);
+    }
+    state_unchanged(target);
+}
+
+static void test_state_errors(void) {
+    CHECK(state_crc((const uint8_t*)"123456789", 9U) == UINT32_C(0xCBF43926));
+    state_target_t target;
+    state_prepare(&target, MOJO8_AUDIO_FRAME_SEQ_4_STEP, 2U, true);
+    const uint8_t* good = target.incoming;
+    uint8_t bad[STATE_BYTES];
+    size_t written = SIZE_MAX;
+    memcpy(bad, good, sizeof(bad));
+    CHECK(mojo8_state_save(NULL, bad, 0U, &written) == MOJO8_ERR_INVALID_ARG);
+    CHECK(written == SIZE_MAX && memcmp(bad, good, sizeof(bad)) == 0);
+    state_unchanged(&target);
+    CHECK(mojo8_state_save(target.ctx, NULL, 0U, &written) == MOJO8_ERR_INVALID_ARG);
+    CHECK(written == SIZE_MAX);
+    state_unchanged(&target);
+    CHECK(mojo8_state_save(target.ctx, bad, sizeof(bad) - 1U, &written) ==
+          MOJO8_ERR_BUFFER_TOO_SMALL);
+    CHECK(written == SIZE_MAX && memcmp(bad, good, sizeof(bad)) == 0);
+    state_unchanged(&target);
+    CHECK(mojo8_state_load(NULL, good, sizeof(bad)) == MOJO8_ERR_INVALID_ARG);
+    state_unchanged(&target);
+    state_reject(&target, NULL, 0U, MOJO8_ERR_INVALID_ARG, __LINE__, 0U);
+
+    /* Check the precedence of the magic, header length, version, size and CRC. */
+    bad[0] ^= 1U;
+    for (size_t n = 0U; n < 24U; ++n) {
+        state_reject(&target, good, n, MOJO8_ERR_BUFFER_TOO_SMALL, __LINE__, 0U);
+        state_reject(&target, bad, n, n < 8U ? MOJO8_ERR_BUFFER_TOO_SMALL : MOJO8_ERR_INVALID_STATE,
+                     __LINE__, 0U);
+    }
+    state_reject(&target, bad, sizeof(bad), MOJO8_ERR_INVALID_STATE, __LINE__, 0U);
+    state_reject(&target, good, sizeof(bad) - 1U, MOJO8_ERR_BUFFER_TOO_SMALL, __LINE__, 12U);
+    memcpy(bad, good, sizeof(bad));
+    const uint32_t versions[] = {0U, 2U, UINT32_MAX};
+    for (size_t i = 0U; i < sizeof(versions) / sizeof(versions[0]); ++i) {
+        state_put(bad + 8, 4U, versions[i]);
+        state_reject(&target, bad, 23U, MOJO8_ERR_BUFFER_TOO_SMALL, __LINE__, 8U);
+        state_reject(&target, bad, 24U, MOJO8_ERR_UNSUPPORTED_VERSION, __LINE__, 8U);
+        state_reject(&target, bad, sizeof(bad), MOJO8_ERR_UNSUPPORTED_VERSION, __LINE__, 8U);
+    }
+    memcpy(bad, good, sizeof(bad));
+    state_put(bad + 12, 8U, UINT64_MAX);
+    state_reject(&target, bad, sizeof(bad), MOJO8_ERR_BUFFER_TOO_SMALL, __LINE__, 12U);
+    state_put(bad + 12, 8U, 23U);
+    state_reject(&target, bad, sizeof(bad), MOJO8_ERR_INVALID_STATE, __LINE__, 12U);
+    state_put(bad + 12, 8U, 24U);
+    state_reseal(bad, 24U);
+    state_reject(&target, bad, 24U, MOJO8_ERR_CONFIG_MISMATCH, __LINE__, 12U);
+
+    /* Flip one bit in total_size (shrink), the CRC, config, frame count and last RAM byte. */
+    const size_t flips[] = {13U, 20U, 44U, 68U, STATE_BYTES - 1U};
+    for (size_t i = 0U; i < sizeof(flips) / sizeof(flips[0]); ++i) {
+        memcpy(bad, good, sizeof(bad));
+        const size_t offset = flips[i];
+        bad[offset] ^= offset == 13U ? 4U : 1U;
+        state_reject(&target, bad, sizeof(bad), MOJO8_ERR_INVALID_STATE, __LINE__, offset);
+    }
+    /* Every byte of the 44-byte config participates in compatibility, even high bytes. */
+    for (size_t i = 24U; i < 68U; ++i) {
+        memcpy(bad, good, sizeof(bad));
+        bad[i] ^= i == 52U || i == 66U ? 3U : 1U;
+        state_reseal(bad, sizeof(bad));
+        state_reject(&target, bad, sizeof(bad), MOJO8_ERR_CONFIG_MISMATCH, __LINE__, i);
+    }
+    bad[97] = 2U; /* Config mismatch wins even over an invalid payload. */
+    state_reseal(bad, sizeof(bad));
+    state_reject(&target, bad, sizeof(bad), MOJO8_ERR_CONFIG_MISMATCH, __LINE__, 67U);
+    mojo8_destroy(target.ctx);
+}
+
+static void state_invalid_field(state_target_t* target, size_t offset, size_t width,
+                                uint64_t value, int line) {
+    uint8_t bad[STATE_BYTES];
+    CHECK(offset >= 68U && offset + width <= sizeof(bad));
+    memcpy(bad, target->incoming, sizeof(bad));
+    state_put(bad + offset, width, value);
+    CHECK(memcmp(bad, target->incoming, sizeof(bad)) != 0);
+    state_reseal(bad, sizeof(bad));
+    state_reject(target, bad, sizeof(bad), MOJO8_ERR_INVALID_STATE, line, offset);
+}
+
+#define BAD_FIELD(offset, width, value) \
+    state_invalid_field(&target, (offset), (width), (uint64_t)(value), __LINE__)
+
+static void test_state_corruption(void) {
+    state_target_t target;
+    state_prepare(&target, MOJO8_AUDIO_FRAME_SEQ_4_STEP, 2U, true);
+    BAD_FIELD(92, 1, 4);
+    BAD_FIELD(92, 1, MOJO8_MIRROR_FOUR_SCREEN);
+    BAD_FIELD(93, 1, 2);
+    BAD_FIELD(94, 1, 32);
+    BAD_FIELD(95, 1, 2);
+    BAD_FIELD(96, 1, 2);
+    for (size_t i = 97U; i <= 102U; ++i) {
+        BAD_FIELD(i, 1, 2);
+    }
+    /* Corrupt the last entry of each table to cover all loop boundaries. */
+    BAD_FIELD(STATE_TILES - 1, 1, 4);
+    BAD_FIELD(STATE_BLOCKS - 2, 2, 5);
+    BAD_FIELD(STATE_BG - 1, 1, 4);
+    BAD_FIELD(STATE_OBJ - 1, 1, 32);
+    BAD_FIELD(STATE_OAM - 1, 1, 32);
+    BAD_FIELD(STATE_AUDIO - 4, 2, 5);
+    BAD_FIELD(STATE_AUDIO - 2, 1, 4);
+    BAD_FIELD(STATE_AUDIO - 1, 1, 8);
+
+    BAD_FIELD(STATE_AUDIO, 4, 44100);
+    BAD_FIELD(STATE_AUDIO + 4, 4, 1789773);
+    BAD_FIELD(STATE_AUDIO + 8, 1, 4);
+    const int64_t peak = INT64_C(32767) * 65536;
+    for (size_t f = STATE_FILTER; f < STATE_PULSE; f += 32U) {
+        BAD_FIELD(f, 8, -65536);
+        BAD_FIELD(f, 8, 1);
+        BAD_FIELD(f, 8, peak + 65536);
+        BAD_FIELD(f + 16, 8, 0); /* lp_in != hp_out */
+        BAD_FIELD(f + 24, 8, 2 * peak + 1);
+        BAD_FIELD(f + 24, 8, -2 * peak - 1);
+        /* Reject extreme signed values before forming either Q28 product. */
+        for (size_t field = f; field < f + 32U; field += 8U) {
+            BAD_FIELD(field, 8, INT64_MAX);
+            BAD_FIELD(field, 8, INT64_MIN);
+        }
+        /* Keep lp_in equal to hp_out to isolate the high-pass range check. */
+        const uint64_t saved = state_get(target.incoming + f + 16, 8U);
+        state_put(target.incoming + f + 16, 8U, (uint64_t)(peak + 1));
+        BAD_FIELD(f + 8, 8, peak + 1);
+        state_put(target.incoming + f + 16, 8U, (uint64_t)(-peak - 1));
+        BAD_FIELD(f + 8, 8, -peak - 1);
+        state_put(target.incoming + f + 16, 8U, saved);
+    }
+
+    /* Live length counters are nonzero, so clearing enabled alone is invalid. */
+    BAD_FIELD(STATE_PULSE, 1, 0);
+    BAD_FIELD(STATE_PULSE + 1, 2, 2048);
+    BAD_FIELD(STATE_PULSE + 3, 1, 4);
+    BAD_FIELD(STATE_PULSE + 4, 1, 4);
+    BAD_FIELD(STATE_PULSE + 7, 1, 16);
+    BAD_FIELD(STATE_PULSE + 10, 1, 8);
+    BAD_FIELD(STATE_PULSE + 12, 1, 8);
+    BAD_FIELD(STATE_PULSE + 19, 1, 2);
+    BAD_FIELD(STATE_PULSE + 20, 1, 16);
+    BAD_FIELD(STATE_PULSE + 21, 1, 16);
+    BAD_FIELD(STATE_PULSE + 22, 4, 4096);
+    BAD_FIELD(STATE_PULSE + 26, 1, 8);
+    BAD_FIELD(STATE_PULSE + 28, 1, 8);
+    BAD_FIELD(STATE_PULSE + 30 + 29, 1, 2);
+
+    BAD_FIELD(STATE_TRIANGLE, 1, 0);
+    BAD_FIELD(STATE_TRIANGLE + 1, 2, 2048);
+    BAD_FIELD(STATE_TRIANGLE + 3, 1, 4);
+    BAD_FIELD(STATE_TRIANGLE + 6, 1, 128);
+    BAD_FIELD(STATE_TRIANGLE + 11, 4, 2048);
+    BAD_FIELD(STATE_TRIANGLE + 15, 1, 32);
+    BAD_FIELD(STATE_TRIANGLE + 17, 1, 128);
+    BAD_FIELD(STATE_TRIANGLE + 18, 1, 2);
+
+    BAD_FIELD(STATE_NOISE, 1, 0);
+    BAD_FIELD(STATE_NOISE + 1, 2, 0);
+    BAD_FIELD(STATE_NOISE + 3, 1, 2);
+    BAD_FIELD(STATE_NOISE + 4, 1, 4);
+    BAD_FIELD(STATE_NOISE + 7, 1, 16);
+    BAD_FIELD(STATE_NOISE + 13, 1, 16);
+    BAD_FIELD(STATE_NOISE + 14, 1, 16);
+    BAD_FIELD(STATE_NOISE + 15, 4, 65535);
+    BAD_FIELD(STATE_NOISE + 19, 2, 0);
+    BAD_FIELD(STATE_NOISE + 22 + 19, 2, 0x8000);
+
+    BAD_FIELD(STATE_DMC, 2, 0);
+    BAD_FIELD(STATE_DMC + 2, 8, 5); /* Sample crosses the end of RAM by one byte. */
+    BAD_FIELD(STATE_DMC + 2, 8, UINT64_MAX);
+    BAD_FIELD(STATE_DMC + 10, 8, 0);
+    BAD_FIELD(STATE_DMC + 10, 8, UINT64_MAX);
+    BAD_FIELD(STATE_DMC + 18, 1, 2);
+    BAD_FIELD(STATE_DMC + 19, 1, 2);
+    BAD_FIELD(STATE_DMC + 20, 1, 4);
+    BAD_FIELD(STATE_DMC + 21, 1, 4);
+    BAD_FIELD(STATE_DMC + 22, 4, 367);
+    BAD_FIELD(STATE_DMC + 26, 8, 12);
+    BAD_FIELD(STATE_DMC + 26, 8, UINT64_MAX);
+    BAD_FIELD(STATE_DMC + 34, 1, 8);
+    BAD_FIELD(STATE_DMC + 36, 1, 128);
+    BAD_FIELD(STATE_DMC + 37, 1, 2);
+    BAD_FIELD(STATE_DMC + 38, 1, 1);
+    target.incoming[STATE_DMC + 37] = 0U; /* Stopped mid-byte still needs a valid position. */
+    state_reseal(target.incoming, STATE_BYTES);
+    CHECK(mojo8_state_load(target.ctx, target.incoming, STATE_BYTES) == MOJO8_OK);
+    state_compare_bytes(target.ctx, target.incoming);
+    CHECK(mojo8_state_load(target.ctx, target.before, STATE_BYTES) == MOJO8_OK);
+    BAD_FIELD(STATE_DMC + 26, 8, 12);
+
+    /* Reset noise must have exactly its seed. Unstarted DMC allows only pan and DAC writes. */
+    CHECK(mojo8_reset(target.ctx) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_set_level(target.ctx, 0U, 127U) == MOJO8_OK);
+    CHECK(mojo8_audio_dmc_set_pan(target.ctx, 0U, MOJO8_PAN_LEFT) == MOJO8_OK);
+    CHECK(mojo8_state_save(target.ctx, target.incoming, STATE_BYTES, NULL) == MOJO8_OK);
+    CHECK(mojo8_state_load(target.ctx, target.incoming, STATE_BYTES) == MOJO8_OK);
+    CHECK(mojo8_state_load(target.ctx, target.before, STATE_BYTES) == MOJO8_OK);
+    for (size_t i = 0U; i < 22U; ++i) {
+        if (i != 1U && i != 2U) {
+            BAD_FIELD(STATE_NOISE + i, 1, i == 19U ? 2U : 1U);
+        }
+    }
+    const size_t unstarted[] = {2U, 10U, 18U, 19U, 20U, 22U, 26U, 34U, 35U, 37U, 38U};
+    for (size_t i = 0U; i < sizeof(unstarted) / sizeof(unstarted[0]); ++i) {
+        BAD_FIELD(STATE_DMC + unstarted[i], 1, 1);
+    }
+    mojo8_destroy(target.ctx);
+
+    state_prepare(&target, MOJO8_AUDIO_FRAME_SEQ_OFF, 2U, false);
+    BAD_FIELD(STATE_AUDIO + 4, 4, 1);
+    BAD_FIELD(STATE_AUDIO + 8, 1, 1);
+    BAD_FIELD(STATE_FILTER, 8, 65536);
+    BAD_FIELD(STATE_FILTER + 32 + 24, 8, 1);
+    mojo8_destroy(target.ctx);
+
+    state_prepare(&target, MOJO8_AUDIO_FRAME_SEQ_5_STEP, 1U, true);
+    BAD_FIELD(STATE_AUDIO + 8, 1, 5);
+    BAD_FIELD(STATE_FILTER + 32, 8, 65536);
+    mojo8_destroy(target.ctx);
+}
+#undef BAD_FIELD
+
+static void test_state_filter_limits(uint32_t rate, int64_t lp_gain) {
+    mojo8_config_t cfg = scene_config();
+    cfg.audio = (mojo8_audio_config_t){
+        .sample_rate = rate, .clock_hz = 1789773U, .output_channels = 1U, .enable_filter = true,
+    };
+    mojo8_context_t* ctx = create_context(&cfg);
+    /* No channels or sample RAM. The stream ends immediately after the filter blocks. */
+    uint8_t before[STATE_PULSE], data[STATE_PULSE], after[STATE_PULSE];
+    CHECK(mojo8_state_size(ctx) == sizeof(before));
+    CHECK(mojo8_state_save(ctx, before, sizeof(before), NULL) == MOJO8_OK);
+    memcpy(data, before, sizeof(data));
+    state_put(data + 68, 8U, 7U); /* A partial load would change the target frame count. */
+    const int64_t peak = INT64_C(32767) * 65536;
+    const int64_t one = INT64_C(1) << 28;
+    const int64_t limit = (lp_gain > one - lp_gain ? lp_gain : one - lp_gain) * peak;
+    const int64_t last = limit / one;
+
+    /* All individual fields are in range. The first history used to load at
+     * 44100 Hz, then become impossible to reload after one silent sample.
+     * The last two miss the LP bound by one history unit with zero LP input. */
+    const int64_t invalid[][4] = {
+        {peak, -peak, -peak, 0},
+        {0, 1, 1, 0},
+        {0, 0, 0, last + 1},
+        {0, 0, 0, -last - 1},
+    };
+    for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        for (size_t j = 0U; j < 4U; ++j) {
+            state_put(data + STATE_FILTER + 8U * j, 8U, (uint64_t)invalid[i][j]);
+        }
+        state_reseal(data, sizeof(data));
+        CHECK(mojo8_state_load(ctx, data, sizeof(data)) == MOJO8_ERR_INVALID_STATE);
+        CHECK(mojo8_state_save(ctx, after, sizeof(after), NULL) == MOJO8_OK);
+        CHECK(memcmp(before, after, sizeof(before)) == 0);
+    }
+    check_constant(ctx, 1U, 0);
+
+    /* The largest allowed magnitude of either sign must survive a render and reload. */
+    memcpy(data, before, sizeof(data));
+    for (int sign = -1; sign <= 1; sign += 2) {
+        state_put(data + STATE_FILTER + 24, 8U, (uint64_t)(sign * last));
+        state_reseal(data, sizeof(data));
+        CHECK(mojo8_state_load(ctx, data, sizeof(data)) == MOJO8_OK);
+        int16_t sample;
+        CHECK(mojo8_audio_render(ctx, &sample, 1U) == MOJO8_OK);
+        CHECK(mojo8_state_save(ctx, after, sizeof(after), NULL) == MOJO8_OK);
+        CHECK(mojo8_state_load(ctx, after, sizeof(after)) == MOJO8_OK);
+    }
+    mojo8_destroy(ctx);
+}
+
+static void test_state_filtered_sweep(void) {
+    mojo8_config_t cfg = scene_config();
+    cfg.audio = (mojo8_audio_config_t){
+        .sample_rate = 44100U, .clock_hz = 1789773U, .output_channels = 1U,
+        .pulse_channels = 1U, .mixer = MOJO8_AUDIO_MIXER_LINEAR,
+        .frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_4_STEP, .enable_filter = true,
+    };
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_pulse_params_t p = pulse(19U, MOJO8_DUTY_50);
+    p.sweep = (mojo8_audio_sweep_t){.enabled = true, .shift = 1U, .reload = true};
+    CHECK(mojo8_audio_set_pulse(ctx, 0U, &p) == MOJO8_OK);
+    /* A 40-cycle duty step gives two full-scale inputs after the initial low.
+     * The PCM clips, but the serialized LP history retains the overshoot. */
+    int16_t start[3];
+    CHECK(mojo8_audio_render(ctx, start, 3U) == MOJO8_OK);
+    CHECK(start[0] == 0 && start[1] > 0 && start[2] == INT16_MAX);
+    uint8_t saved[STATE_PULSE + 30], again[STATE_PULSE + 30];
+    CHECK(mojo8_state_size(ctx) == sizeof(saved));
+    const uint64_t peak = UINT64_C(32767) * 65536U;
+    const uint16_t periods[] = {19U, 28U, 42U}; /* Each sweep adds period >> 1. */
+    for (size_t i = 0U; i < 3U; ++i) {
+        CHECK(mojo8_state_save(ctx, saved, sizeof(saved), NULL) == MOJO8_OK);
+        if (i == 0U) {
+            const uint64_t lp_out = state_get(saved + STATE_FILTER + 24, 8U);
+            CHECK(lp_out > peak && lp_out <= 2U * peak);
+        }
+        CHECK(state_get(saved + STATE_PULSE + 1, 2U) == periods[i]);
+        /* Each block crosses one half-frame clock. Restore the previous live
+         * period and verify that the sweep and filter resume on the same sample. */
+        int16_t expected[368], actual[368];
+        CHECK(mojo8_audio_render(ctx, expected, 368U) == MOJO8_OK);
+        CHECK(mojo8_state_load(ctx, saved, sizeof(saved)) == MOJO8_OK);
+        CHECK(mojo8_state_save(ctx, again, sizeof(again), NULL) == MOJO8_OK);
+        CHECK(memcmp(saved, again, sizeof(saved)) == 0);
+        CHECK(mojo8_audio_render(ctx, actual, 368U) == MOJO8_OK);
+        CHECK(memcmp(expected, actual, sizeof(actual)) == 0);
+    }
+    mojo8_destroy(ctx);
+}
+
+static void test_state_boundaries(void) {
+    state_target_t target;
+    state_prepare(&target, MOJO8_AUDIO_FRAME_SEQ_5_STEP, 2U, true);
+    uint8_t* data = target.incoming;
+    /* A register can change without reloading the running divider. These
+     * timers may exceed the current period, except for DMC, which restarts. */
+    state_put(data + STATE_PULSE + 22, 4U, 4095U);
+    state_put(data + STATE_TRIANGLE + 11, 4U, 2047U);
+    state_put(data + STATE_NOISE + 15, 4U, 65534U);
+    state_put(data + STATE_NOISE + 19, 2U, 0x7FFFU);
+    state_put(data + STATE_DMC + 22, 4U, 366U);
+    state_put(data + STATE_DMC + 26, 8U, 11U);
+    data[STATE_DMC + 34] = 7U;
+    data[STATE_DMC + 36] = 127U;
+    state_put(data + STATE_AUDIO, 4U, 44099U);
+    state_put(data + STATE_AUDIO + 4, 4U, 1789772U);
+    data[STATE_AUDIO + 8] = 4U;
+    state_put(data + 68, 8U, UINT64_MAX);
+    state_put(data + 76, 4U, UINT32_MAX);
+    state_put(data + 84, 4U, (uint32_t)INT32_MIN);
+    state_put(data + 88, 4U, INT32_MAX);
+    state_reseal(data, STATE_BYTES);
+    CHECK(mojo8_state_load(target.ctx, data, STATE_BYTES) == MOJO8_OK);
+    state_compare_bytes(target.ctx, data);
+    state_frame_t frame;
+    state_render(target.ctx, &frame);
+    CHECK(frame.frame == 0U && !frame.status.sprite_0_hit && !frame.status.sprite_overflow);
+    /* The initial remainder lets the ninth sample reach cycle 366. */
+    CHECK(frame.count == HEIGHT + 1U && frame.events[HEIGHT] == 0x20008U);
+    CHECK(mojo8_state_save(target.ctx, data, STATE_BYTES, NULL) == MOJO8_OK);
+    CHECK(mojo8_state_load(target.ctx, data, STATE_BYTES) == MOJO8_OK);
+    mojo8_destroy(target.ctx);
+}
+
 int main(void) {
     test_validation();
     test_lifecycle();
@@ -1957,6 +2748,16 @@ int main(void) {
     test_filter(192000U);
     test_audio(1U);
     test_audio(2U);
+    test_state_replay(MOJO8_SPRITE_MODE_8X8);
+    test_state_replay(MOJO8_SPRITE_MODE_8X16);
+    test_state_minimal();
+    test_state_errors();
+    test_state_corruption();
+    /* Q28 low-pass gains for negative and positive poles, respectively. */
+    test_state_filter_limits(44100U, 163095312);
+    test_state_filter_limits(96000U, 88656946);
+    test_state_filtered_sweep();
+    test_state_boundaries();
     printf("mojo8 tests passed (version %s)\n", mojo8_version_string());
     return EXIT_SUCCESS;
 }

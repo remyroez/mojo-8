@@ -21,6 +21,14 @@ bool mojo8_size_mul(size_t* value, size_t factor) {
     return true;
 }
 
+bool mojo8_size_add(size_t* value, size_t amount) {
+    if (amount > SIZE_MAX - *value) {
+        return false;
+    }
+    *value += amount;
+    return true;
+}
+
 void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok) {
     if (!*ok || size == 0U) {
         return NULL;
@@ -107,6 +115,10 @@ mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
     }
     mojo8_audio_layout_t audio_layout;
     if (!mojo8_audio_compute_layout(a, &audio_layout)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    size_t state_size;
+    if (!mojo8_state_compute_size(config, &layout, &audio_layout, &state_size)) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
 

@@ -6,6 +6,15 @@
 /* Largest supported width and height; also sizes the renderer's scanline buffers. */
 #define MOJO8_MAX_SCREEN_DIMENSION 1024U
 
+#define MOJO8_AUDIO_MAX_BUSES 2U
+#define MOJO8_MAX_VOLUME 15U
+#define MOJO8_MAX_LINEAR_RELOAD 127U
+#define MOJO8_MAX_OUTPUT 32767U
+
+/* Fixed-point formats: 1.0 in the filter coefficients and in the filter history. */
+#define MOJO8_COEFF_SHIFT 28U
+#define MOJO8_FILTER_SCALE INT64_C(65536)
+
 /* Element counts and byte sizes derived from a mojo8_video_config_t. */
 typedef struct mojo8_video_layout {
     uint16_t tile_cols;
@@ -140,7 +149,7 @@ typedef struct mojo8_audio_state {
     uint32_t cycle_accum; /* Bresenham remainder of clock_hz / sample_rate. */
     uint32_t frame_accum; /* Bresenham remainder of the 240 Hz step clock. */
     uint8_t frame_step;
-    mojo8_filter_state_t filter[2];
+    mojo8_filter_state_t filter[MOJO8_AUDIO_MAX_BUSES];
     bool muted;
     bool rendering; /* True while mojo8_audio_render() is running. */
 } mojo8_audio_state_t;
@@ -153,8 +162,9 @@ struct mojo8_context {
     mojo8_audio_state_t audio;
 };
 
-/* Multiplies `*value` by `factor`, returning false on size_t overflow. */
+/* Multiply or increase `*value`, returning false (and leaving it unchanged) on size_t overflow. */
 bool mojo8_size_mul(size_t* value, size_t factor);
+bool mojo8_size_add(size_t* value, size_t amount);
 
 /* Allocates `size` bytes. A size of 0 succeeds with NULL. Does nothing once `*ok` is false. */
 void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok);
@@ -171,6 +181,20 @@ mojo8_status_t mojo8_video_alloc_state(mojo8_context_t* ctx);
 void mojo8_video_free_state(mojo8_context_t* ctx);
 void mojo8_video_reset_state(mojo8_context_t* ctx);
 
+/*
+ * The rules for stored values, shared by the setters and mojo8_state_load(). The *_check()
+ * functions return the status that the matching setter reports.
+ */
+bool mojo8_all_below(const uint8_t* values, size_t count, uint16_t limit);
+mojo8_status_t mojo8_mirroring_check(const mojo8_video_config_t* cfg, mojo8_mirroring_t mirroring);
+mojo8_status_t mojo8_sprite_check(const mojo8_video_config_t* cfg, const mojo8_sprite_t* sprite);
+
+bool mojo8_pan_is_valid(mojo8_audio_pan_t pan);
+mojo8_status_t mojo8_pulse_params_check(const mojo8_pulse_params_t* params);
+mojo8_status_t mojo8_triangle_params_check(const mojo8_triangle_params_t* params);
+mojo8_status_t mojo8_noise_params_check(const mojo8_noise_params_t* params);
+mojo8_status_t mojo8_dmc_play_check(const mojo8_dmc_play_t* play, size_t memory_size);
+
 /* Computes allocation sizes. Returns false if they (or their sum) overflow size_t. */
 bool mojo8_audio_compute_layout(
     const mojo8_audio_config_t* config,
@@ -181,5 +205,13 @@ bool mojo8_audio_compute_layout(
 mojo8_status_t mojo8_audio_alloc_state(mojo8_context_t* ctx);
 void mojo8_audio_free_state(mojo8_context_t* ctx);
 void mojo8_audio_reset_state(mojo8_context_t* ctx);
+
+/* Computes the serialized state size. Returns false if it overflows size_t. */
+bool mojo8_state_compute_size(
+    const mojo8_config_t* config,
+    const mojo8_video_layout_t* video,
+    const mojo8_audio_layout_t* audio,
+    size_t* out_size
+);
 
 #endif /* MOJO8_INTERNAL_H */

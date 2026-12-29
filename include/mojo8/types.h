@@ -37,7 +37,10 @@ typedef enum mojo8_status {
     MOJO8_ERR_INVALID_CONFIG = -2,
     MOJO8_ERR_OUT_OF_MEMORY = -3,
     MOJO8_ERR_BUFFER_TOO_SMALL = -4,
-    MOJO8_ERR_OUT_OF_RANGE = -5
+    MOJO8_ERR_OUT_OF_RANGE = -5,
+    MOJO8_ERR_INVALID_STATE = -6,       /* Serialized state is corrupted. */
+    MOJO8_ERR_UNSUPPORTED_VERSION = -7, /* Serialized state has an unknown format version. */
+    MOJO8_ERR_CONFIG_MISMATCH = -8      /* Serialized state belongs to a different config. */
 } mojo8_status_t;
 
 typedef void* (*mojo8_alloc_fn)(size_t size, void* user_data);
