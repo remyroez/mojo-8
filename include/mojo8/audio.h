@@ -79,7 +79,7 @@ typedef struct mojo8_audio_config {
     mojo8_audio_mixer_t mixer;
     mojo8_audio_frame_seq_mode_t frame_seq_mode;
     bool enable_filter; /* DC-blocking high-pass and low-pass; false returns the raw mix. */
-    mojo8_dmc_finish_cb on_dmc_finish; /* Optional. */
+    mojo8_dmc_finish_cb on_dmc_finish; /* Optional. Called only when mojo8_dmc_play_t.irq_enabled is true and loop is false. */
     void* callback_user_data;
 } mojo8_audio_config_t;
 

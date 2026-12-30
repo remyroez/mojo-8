@@ -35,7 +35,7 @@ Terms used below:
 | `mixer` | `MOJO8_AUDIO_MIXER_NES_NONLINEAR` or `MOJO8_AUDIO_MIXER_LINEAR` |
 | `frame_seq_mode` | `MOJO8_AUDIO_FRAME_SEQ_OFF`, `_4_STEP`, or `_5_STEP` |
 | `enable_filter` | `true` for filtered bipolar output, `false` for the raw mix (section 10) |
-| `on_dmc_finish`, `callback_user_data` | Optional |
+| `on_dmc_finish`, `callback_user_data` | Optional. `on_dmc_finish` is called only when a non-looping DMC sample is started with `irq_enabled = true`; it does not fire for every DMC completion (section 6.4). |
 
 The combined size of all audio allocations, and the size of the [serialized state](state-spec.md), must also fit in `size_t`.
 
@@ -245,6 +245,8 @@ Behavior in detail:
 The held level matters: in the nonlinear mixer, a high DMC level makes triangle and noise quieter, just as it does on the NES.
 
 #### Finish Callback
+
+> **Note:** `on_dmc_finish` does **not** fire on every non-looping DMC sample completion. It fires **only** when the sample was started with `mojo8_dmc_play_t.irq_enabled = true` and `loop = false`. A sample started with `irq_enabled = false` completes silently, and a looping sample never calls it.
 
 When a non-looping sample started with `irq_enabled` applies its last bit, the APU calls `on_dmc_finish(ctx, channel_index, user_data)` at that exact cycle. (The 2A03 raises its interrupt slightly earlier, when it fetches the last byte.) The channel is already inactive, so a callback that starts another sample continues without a gap.
 
