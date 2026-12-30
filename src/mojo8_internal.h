@@ -175,7 +175,13 @@ MOJO8_INTERNAL bool mojo8_size_add(size_t* value, size_t amount);
 MOJO8_INTERNAL void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok);
 MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr);
 
-/* Computes VRAM sizes for an otherwise valid config. Returns false if a size overflows size_t. */
+/* Returns true if every field is 0 / NULL, which selects an audio-only context. */
+MOJO8_INTERNAL bool mojo8_video_config_is_disabled(const mojo8_video_config_t* config);
+
+/*
+ * Computes VRAM sizes for an otherwise valid config; all are 0 if video is disabled. Returns false
+ * if a size overflows size_t.
+ */
 MOJO8_INTERNAL bool mojo8_video_compute_layout(
     const mojo8_video_config_t* config,
     mojo8_video_layout_t* out_layout

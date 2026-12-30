@@ -502,6 +502,133 @@ static void test_vram(void) {
     mojo8_destroy(ctx);
 }
 
+/* The nametable displays every tile. Check both tables to catch stray writes. */
+static void check_pattern_tables(mojo8_context_t* bulk, mojo8_context_t* single) {
+    uint8_t actual[WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
+    for (uint8_t table = 0U; table < 2U; ++table) {
+        CHECK(mojo8_video_set_bg_pattern_table(bulk, table) == MOJO8_OK);
+        CHECK(mojo8_video_set_bg_pattern_table(single, table) == MOJO8_OK);
+        CHECK(mojo8_video_render(bulk, actual, WIDTH) == MOJO8_OK);
+        CHECK(mojo8_video_render(single, expected, WIDTH) == MOJO8_OK);
+        CHECK(memcmp(actual, expected, sizeof(actual)) == 0);
+    }
+}
+
+static void test_pattern_tiles(void) {
+    mojo8_config_t cfg = scene_config();
+    cfg.video.tile_width = 6U; /* Non-square tiles, four per row. */
+    enum { tile_pixels = 6 * 8, tiles = 5 };
+    const uint16_t map[] = {0U, 1U, 2U, 3U, 4U, 3U, 2U, 1U};
+    mojo8_context_t* bulk = create_context(&cfg);
+    mojo8_context_t* single = create_context(&cfg);
+    CHECK(mojo8_video_set_bg_palette(bulk, 0U, bg_colors, 4U) == MOJO8_OK);
+    CHECK(mojo8_video_set_bg_palette(single, 0U, bg_colors, 4U) == MOJO8_OK);
+    CHECK(mojo8_video_write_nametable_tiles(bulk, 0U, map, 8U) == MOJO8_OK);
+    CHECK(mojo8_video_write_nametable_tiles(single, 0U, map, 8U) == MOJO8_OK);
+
+    /* Replace a whole table, its last tile, then a slice between untouched neighbors. */
+    const struct { uint16_t start, count; } writes[] = {{0U, tiles}, {4U, 1U}, {1U, 3U}};
+    uint8_t pixels[tiles * tile_pixels];
+    for (size_t w = 0; w < sizeof(writes) / sizeof(writes[0]); ++w) {
+        for (size_t i = 0; i < sizeof(pixels); ++i) {
+            pixels[i] = (uint8_t)((i + i / tile_pixels + i / 7U + w) % 4U);
+        }
+        const uint16_t start = writes[w].start, count = writes[w].count;
+        CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, start, pixels, count) == MOJO8_OK);
+        for (uint16_t i = 0; i < count; ++i) {
+            CHECK(mojo8_video_set_pattern_tile(single, 1U, (uint16_t)(start + i),
+                                               pixels + i * tile_pixels, tile_pixels) == MOJO8_OK);
+        }
+        check_pattern_tables(bulk, single);
+    }
+
+    CHECK(mojo8_video_write_pattern_tiles(NULL, 0U, 0U, NULL, 0U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, 2U, NULL, 0U) == MOJO8_OK);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, 2U, pixels, 0U) == MOJO8_OK);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, tiles, NULL, 0U) == MOJO8_OK);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, 6U, NULL, 0U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 2U, 0U, NULL, 0U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 2U, 0U, pixels, 1U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 0U, tiles, pixels, 1U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 0U, 6U, pixels, 1U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 0U, 4U, pixels, 2U) == MOJO8_ERR_OUT_OF_RANGE);
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, 1U, pixels, SIZE_MAX) ==
+          MOJO8_ERR_OUT_OF_RANGE);
+    check_pattern_tables(bulk, single);
+
+    memset(pixels, 3, sizeof(pixels));
+    pixels[sizeof(pixels) - 1U] = cfg.video.colors_per_palette;
+    CHECK(mojo8_video_write_pattern_tiles(bulk, 1U, 0U, pixels, tiles) == MOJO8_ERR_OUT_OF_RANGE);
+    check_pattern_tables(bulk, single);
+    mojo8_destroy(single);
+    mojo8_destroy(bulk);
+}
+
+static void check_pattern_readback(const mojo8_context_t* ctx, const uint8_t* expected) {
+    const mojo8_video_config_t* cfg = &mojo8_get_config(ctx)->video;
+    uint8_t pixels[64];
+    for (uint8_t table = 0; table < cfg->pattern_table_count; ++table) {
+        for (uint16_t tile = 0; tile < cfg->tiles_per_pattern_table; ++tile) {
+            memset(pixels, 0xFF, sizeof(pixels));
+            CHECK(mojo8_video_get_pattern_tile(ctx, table, tile, pixels, sizeof(pixels)) == MOJO8_OK);
+            CHECK(memcmp(pixels, expected, sizeof(pixels)) == 0);
+            expected += sizeof(pixels);
+        }
+    }
+}
+
+static void test_pattern_tile_inspection(void) {
+    const mojo8_config_t cfg = scene_config();
+    mojo8_context_t* ctx = create_context(&cfg);
+    uint8_t expected[2 * 5 * 64] = {0};
+    uint8_t pixels[3 * 64];
+    /* Different slices in each table, including the last tile of table 1. */
+    for (uint8_t table = 0; table < 2U; ++table) {
+        const uint16_t start = (uint16_t)(table + 1U);
+        for (size_t i = 0; i < sizeof(pixels); ++i) {
+            pixels[i] = (uint8_t)((i + i / 7U + i / 64U + table) % 4U);
+        }
+        CHECK(mojo8_video_write_pattern_tiles(ctx, table, start, pixels, 3U) == MOJO8_OK);
+        memcpy(expected + (table * 5U + start) * 64U, pixels, sizeof(pixels));
+        check_pattern_readback(ctx, expected);
+    }
+
+    /* Only the last pixel is invalid. Even the first two tiles must remain intact. */
+    memset(pixels, 3, sizeof(pixels));
+    pixels[sizeof(pixels) - 1U] = cfg.video.colors_per_palette;
+    CHECK(mojo8_video_write_pattern_tiles(ctx, 1U, 2U, pixels, 3U) == MOJO8_ERR_OUT_OF_RANGE);
+    check_pattern_readback(ctx, expected);
+    mojo8_destroy(ctx);
+}
+
+static void upload_on_scanline(mojo8_context_t* ctx, uint16_t y, void* user_data) {
+    (void)user_data;
+    if (y == 5U) {
+        uint8_t pixels[2 * 64];
+        memset(pixels, 2, 64U);
+        memset(pixels + 64, 3, 64U);
+        CHECK(mojo8_video_write_pattern_tiles(ctx, 0U, 1U, pixels, 2U) == MOJO8_OK);
+    }
+}
+
+static void test_pattern_scanline(void) {
+    mojo8_config_t cfg = scene_config();
+    cfg.video.on_scanline = upload_on_scanline;
+    mojo8_context_t* ctx = create_scene(&cfg);
+    const uint16_t map[] = {1U, 2U, 1U, 1U, 2U, 1U};
+    CHECK(mojo8_video_write_nametable_tiles(ctx, 0U, map, 6U) == MOJO8_OK);
+    uint8_t frame[WIDTH * HEIGHT];
+    CHECK(mojo8_video_render(ctx, frame, WIDTH) == MOJO8_OK);
+    for (size_t y = 0; y < HEIGHT; ++y) {
+        for (size_t x = 0; x < WIDTH; ++x) {
+            const unsigned color = map[x / 8U] + (y < 5U ? 0U : 1U);
+            CHECK(frame[y * WIDTH + x] == bg_colors[color]);
+        }
+    }
+    mojo8_destroy(ctx);
+}
+
 static void test_mirroring(void) {
     mojo8_config_t cfg = scene_config();
     cfg.video.nametable_count = 3U;
@@ -2099,6 +2226,54 @@ static void test_inspection_errors(void) {
 #undef CHECK_CHANNEL_ERRORS
 #undef RANGE
 #undef INVALID
+}
+
+static void check_disabled_reads(const mojo8_context_t* ctx, mojo8_status_t error) {
+    mojo8_sprite_t sprite;
+    uint16_t tile;
+    uint8_t block;
+    CHECK_UNTOUCHED(sprite, mojo8_video_get_sprite(ctx, 0U, &sprite), error);
+    CHECK_UNTOUCHED(tile, mojo8_video_get_nametable_tile(ctx, 0U, 0U, 0U, &tile), error);
+    CHECK_UNTOUCHED(block, mojo8_video_get_nametable_block(ctx, 0U, 0U, 0U, &block), error);
+
+    /* A zero count matches the empty layout, a nonzero count does not. */
+    for (uint8_t count = 0; count <= 1U; ++count) {
+        uint8_t pixels[1], colors[1], blocks[1];
+        uint16_t tiles[1];
+        CHECK_UNTOUCHED(pixels, mojo8_video_get_pattern_tile(ctx, 0U, 0U, pixels, count), error);
+        CHECK_UNTOUCHED(colors, mojo8_video_get_bg_palette(ctx, 0U, colors, count), error);
+        CHECK_UNTOUCHED(colors, mojo8_video_get_obj_palette(ctx, 0U, colors, count), error);
+        CHECK_UNTOUCHED(tiles, mojo8_video_read_nametable_tiles(ctx, 0U, tiles, count), error);
+        CHECK_UNTOUCHED(blocks, mojo8_video_read_nametable_blocks(ctx, 0U, blocks, count), error);
+    }
+}
+
+static void test_audio_only_video_inspection(void) {
+    mojo8_config_t cfg = inspection_config();
+    cfg.video = (mojo8_video_config_t){0};
+    mojo8_context_t* ctx = create_context(&cfg);
+    mojo8_video_registers_t regs;
+    CHECK_UNTOUCHED(regs, mojo8_video_get_registers(NULL, &regs), MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_registers(ctx, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_registers(ctx, &regs) == MOJO8_OK);
+    CHECK(regs.bg_scroll_x == 0U && regs.bg_scroll_y == 0U);
+    CHECK(regs.sprite_offset_x == 0 && regs.sprite_offset_y == 0);
+    CHECK(regs.mirroring == MOJO8_MIRROR_SINGLE && regs.sprite_mode == MOJO8_SPRITE_MODE_8X8);
+    CHECK(regs.backdrop_color == 0U && regs.bg_pattern_table == 0U && regs.obj_pattern_table == 0U);
+
+    check_disabled_reads(NULL, MOJO8_ERR_INVALID_ARG);
+    check_disabled_reads(ctx, MOJO8_ERR_INVALID_CONFIG);
+    CHECK(mojo8_video_get_sprite(ctx, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_nametable_tile(ctx, 0U, 0U, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_nametable_block(ctx, 0U, 0U, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    for (uint8_t count = 0; count <= 1U; ++count) {
+        CHECK(mojo8_video_get_pattern_tile(ctx, 0U, 0U, NULL, count) == MOJO8_ERR_INVALID_ARG);
+        CHECK(mojo8_video_get_bg_palette(ctx, 0U, NULL, count) == MOJO8_ERR_INVALID_ARG);
+        CHECK(mojo8_video_get_obj_palette(ctx, 0U, NULL, count) == MOJO8_ERR_INVALID_ARG);
+        CHECK(mojo8_video_read_nametable_tiles(ctx, 0U, NULL, count) == MOJO8_ERR_INVALID_ARG);
+        CHECK(mojo8_video_read_nametable_blocks(ctx, 0U, NULL, count) == MOJO8_ERR_INVALID_ARG);
+    }
+    mojo8_destroy(ctx);
 #undef CHECK_UNTOUCHED
 }
 
@@ -2299,10 +2474,20 @@ static void write_inspection_audio(mojo8_context_t* ctx) {
     CHECK(mojo8_audio_dmc_start(ctx, 1U, &play) == MOJO8_OK);
     CHECK(mojo8_audio_dmc_set_pan(ctx, 1U, MOJO8_PAN_RIGHT) == MOJO8_OK);
     CHECK(mojo8_audio_set_muted(ctx, true) == MOJO8_OK);
-    check_constant(ctx, SEQ_TICK, 0);
     mojo8_pulse_status_t p;
     mojo8_triangle_status_t t;
     mojo8_noise_status_t n;
+    mojo8_dmc_status_t d;
+    /* Before the first cycle, the envelopes and linear counter await their first tick. */
+    CHECK(mojo8_audio_get_pulse_status(ctx, 1U, &p) == MOJO8_OK);
+    CHECK(p.enabled && !p.audible && p.timer_period == 19U && p.length_remaining == 2U);
+    CHECK(mojo8_audio_get_triangle_status(ctx, 1U, &t) == MOJO8_OK);
+    CHECK(t.enabled && !t.running && t.linear_remaining == 0U && t.length_remaining == 2U);
+    CHECK(mojo8_audio_get_noise_status(ctx, 1U, &n) == MOJO8_OK);
+    CHECK(n.enabled && !n.audible && n.envelope_decay == 0U && n.length_remaining == 2U);
+    CHECK(mojo8_audio_get_dmc_status(ctx, 1U, &d) == MOJO8_OK);
+    CHECK(d.active && d.level == 32U && d.bytes_remaining == 3U);
+    check_constant(ctx, SEQ_TICK, 0);
     CHECK(mojo8_audio_get_pulse_status(ctx, 1U, &p) == MOJO8_OK);
     CHECK(p.audible && p.envelope_decay == 15U && p.length_remaining == 2U);
     CHECK(mojo8_audio_get_triangle_status(ctx, 1U, &t) == MOJO8_OK);
@@ -2335,6 +2520,31 @@ static void check_inspection_audio(const mojo8_context_t* ctx) {
     CHECK(d.active && !d.loop && d.irq_enabled && d.timer_period == 32U);
     CHECK(d.pan == MOJO8_PAN_RIGHT && d.level == 44U);
     CHECK(d.sample_offset == 1U && d.sample_length == 3U && d.bytes_remaining == 2U);
+}
+
+static void test_audio_only_status_inspection(void) {
+    mojo8_config_t cfg = inspection_config();
+    cfg.video = (mojo8_video_config_t){0};
+    allocation_log_t log = {.fail_at = SIZE_MAX};
+    cfg.allocator = (mojo8_allocator_t){test_alloc, test_free, &log};
+    mojo8_context_t* ctx = create_context(&cfg);
+    const size_t allocations = log.allocations;
+    CHECK(!mojo8_video_is_enabled(ctx));
+    write_inspection_audio(ctx);
+    check_inspection_audio(ctx);
+
+    const size_t size = mojo8_state_size(ctx);
+    uint8_t* saved = malloc(size);
+    CHECK(saved != NULL);
+    CHECK(mojo8_state_save(ctx, saved, size, NULL) == MOJO8_OK);
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    check_reset_audio(ctx, 1U);
+    CHECK(mojo8_state_load(ctx, saved, size) == MOJO8_OK);
+    check_inspection_audio(ctx); /* Every field must again match cycle 323. */
+    CHECK(log.allocations == allocations && log.frees == 0U);
+    free(saved);
+    mojo8_destroy(ctx);
+    CHECK(log.active_allocs == 0U);
 }
 
 static void test_inspection_round_trip(void) {
@@ -3212,12 +3422,243 @@ static void test_state_boundaries(void) {
     mojo8_destroy(target.ctx);
 }
 
+/* ---- Audio-only contexts ---- */
+
+enum { AUDIO_ONLY_BYTES = STATE_BYTES - (STATE_AUDIO - STATE_PATTERNS) };
+
+static mojo8_config_t audio_only_config(void) {
+    mojo8_config_t cfg = state_config(NULL);
+    cfg.video = (mojo8_video_config_t){0};
+    cfg.audio.on_dmc_finish = NULL;
+    return cfg;
+}
+
+static void test_audio_only_config(void) {
+    mojo8_config_t cfg = audio_only_config();
+    CHECK(mojo8_config_validate(&cfg) == MOJO8_OK);
+
+    /* Each field alone must switch on full video validation. */
+#define CHECK_PARTIAL(field, value)                                             \
+    do {                                                                        \
+        cfg.video = (mojo8_video_config_t){.field = (value)};                   \
+        CHECK(mojo8_config_validate(&cfg) == MOJO8_ERR_INVALID_CONFIG);          \
+    } while (0)
+    CHECK_PARTIAL(width, 1U);
+    CHECK_PARTIAL(height, 1U);
+    CHECK_PARTIAL(tile_width, 1U);
+    CHECK_PARTIAL(tile_height, 1U);
+    CHECK_PARTIAL(attribute_cell_width, 1U);
+    CHECK_PARTIAL(attribute_cell_height, 1U);
+    CHECK_PARTIAL(palette_size, 1U);
+    CHECK_PARTIAL(bg_palette_count, 1U);
+    CHECK_PARTIAL(obj_palette_count, 1U);
+    CHECK_PARTIAL(colors_per_palette, 1U);
+    CHECK_PARTIAL(pattern_table_count, 1U);
+    CHECK_PARTIAL(tiles_per_pattern_table, 1U);
+    CHECK_PARTIAL(nametable_count, 1U);
+    CHECK_PARTIAL(max_sprites, 1U);
+    CHECK_PARTIAL(max_sprites_per_scanline, 1U);
+    CHECK_PARTIAL(on_scanline, on_scanline);
+    CHECK_PARTIAL(on_sprite0_hit, on_hit);
+    CHECK_PARTIAL(callback_user_data, &cfg);
+#undef CHECK_PARTIAL
+
+    cfg = audio_only_config();
+    cfg.audio.sample_rate = 0U;
+    CHECK(mojo8_config_validate(&cfg) == MOJO8_ERR_INVALID_CONFIG);
+}
+
+static void test_audio_only_allocations(void) {
+    allocation_log_t log = {.fail_at = SIZE_MAX};
+    mojo8_config_t cfg = audio_only_config();
+    cfg.allocator = (mojo8_allocator_t){test_alloc, test_free, &log};
+    mojo8_context_t* ctx = create_context(&cfg);
+    /* Context, one array per channel type and DMC sample RAM. */
+    const size_t steps = 1U + 4U + 1U;
+    CHECK(log.allocations == steps && log.active_allocs == steps && log.frees == 0U);
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    CHECK(mojo8_step_frame(ctx) == MOJO8_OK);
+    mojo8_destroy(ctx);
+    CHECK(log.allocations == steps && log.frees == steps && log.active_allocs == 0U);
+    for (size_t i = 0; i < steps; ++i) {
+        log = (allocation_log_t){.fail_at = i};
+        ctx = NULL;
+        CHECK(mojo8_create(&cfg, &ctx) == MOJO8_ERR_OUT_OF_MEMORY);
+        CHECK(ctx == NULL && log.allocations == i + 1U);
+        CHECK(log.frees == i && log.active_allocs == 0U);
+    }
+
+    /* With no channels or DMC RAM, even a single extra buffer would be visible. */
+    cfg.audio.pulse_channels = cfg.audio.triangle_channels = 0U;
+    cfg.audio.noise_channels = cfg.audio.dmc_channels = 0U;
+    cfg.audio.dmc_memory_bytes = 0U;
+    log = (allocation_log_t){.fail_at = SIZE_MAX};
+    ctx = create_context(&cfg);
+    CHECK(mojo8_state_size(ctx) == 103U + 73U);
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    mojo8_destroy(ctx);
+    CHECK(log.allocations == 1U && log.frees == 1U && log.active_allocs == 0U);
+}
+
+static void check_disabled_video_calls(mojo8_context_t* ctx, mojo8_status_t expected) {
+    uint8_t pixel = 42U;
+    const uint16_t tile = 0U;
+    const mojo8_sprite_t sprite = {0};
+    const mojo8_video_mask_t mask = {true, true, true, true};
+    CHECK(mojo8_video_render(ctx, &pixel, 1U) == expected && pixel == 42U);
+    CHECK(mojo8_video_set_pattern_tile(ctx, 0U, 0U, &pixel, 1U) == expected);
+    CHECK(mojo8_video_write_pattern_tiles(ctx, 0U, 0U, &pixel, 1U) == expected);
+    CHECK(mojo8_video_write_pattern_tiles(ctx, 0U, 0U, NULL, 0U) == expected);
+    CHECK(mojo8_video_set_backdrop_color(ctx, 1U) == expected);
+    CHECK(mojo8_video_set_bg_palette(ctx, 0U, &pixel, 1U) == expected);
+    CHECK(mojo8_video_set_obj_palette(ctx, 0U, &pixel, 1U) == expected);
+    CHECK(mojo8_video_set_bg_pattern_table(ctx, 1U) == expected);
+    CHECK(mojo8_video_set_mirroring(ctx, MOJO8_MIRROR_HORIZONTAL) == expected);
+    CHECK(mojo8_video_set_mirroring(ctx, (mojo8_mirroring_t)4) == expected);
+    CHECK(mojo8_video_set_bg_scroll(ctx, 5U, 7U) == expected);
+    CHECK(mojo8_video_set_nametable_tile(ctx, 0U, 0U, 0U, 0U) == expected);
+    CHECK(mojo8_video_set_nametable_block(ctx, 0U, 0U, 0U, 0U) == expected);
+    CHECK(mojo8_video_write_nametable_tiles(ctx, 0U, &tile, 1U) == expected);
+    CHECK(mojo8_video_write_nametable_blocks(ctx, 0U, &pixel, 1U) == expected);
+    CHECK(mojo8_video_set_obj_pattern_table(ctx, 1U) == expected);
+    CHECK(mojo8_video_set_sprite_mode(ctx, MOJO8_SPRITE_MODE_8X16) == expected);
+    CHECK(mojo8_video_set_sprite_mode(ctx, (mojo8_sprite_mode_t)2) == expected);
+    CHECK(mojo8_video_set_sprite_offset(ctx, -2, 3) == expected);
+    CHECK(mojo8_video_set_sprite(ctx, 0U, &sprite) == expected);
+    CHECK(mojo8_video_clear_sprites(ctx) == expected);
+    CHECK(mojo8_video_set_mask(ctx, &mask) == expected);
+}
+
+static void check_audio_only_bytes(mojo8_context_t* ctx, const uint8_t* expected) {
+    uint8_t actual[AUDIO_ONLY_BYTES];
+    CHECK(mojo8_state_save(ctx, actual, sizeof(actual), NULL) == MOJO8_OK);
+    CHECK(memcmp(actual, expected, sizeof(actual)) == 0);
+}
+
+static void test_audio_only_video(void) {
+    const mojo8_config_t cfg = audio_only_config();
+    mojo8_context_t* ctx = create_context(&cfg);
+    CHECK(!mojo8_video_is_enabled(NULL) && !mojo8_video_is_enabled(ctx));
+    uint16_t width = 1U, height = 1U, tc = 1U, tr = 1U, bc = 1U, br = 1U;
+    CHECK(mojo8_video_get_size(ctx, &width, &height) == MOJO8_OK);
+    CHECK(width == 0U && height == 0U);
+    CHECK(mojo8_video_get_size(NULL, &width, &height) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_size(ctx, NULL, &height) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_size(ctx, &width, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_nametable_size(ctx, &tc, &tr, &bc, &br) == MOJO8_OK);
+    CHECK(tc == 0U && tr == 0U && bc == 0U && br == 0U);
+    CHECK(mojo8_video_get_nametable_size(ctx, NULL, NULL, NULL, NULL) == MOJO8_OK);
+    CHECK(mojo8_video_get_nametable_size(NULL, &tc, &tr, &bc, &br) == MOJO8_ERR_INVALID_ARG);
+    mojo8_video_mask_t mask = {true, true, true, true};
+    mojo8_video_status_t status = {true, true};
+    CHECK(mojo8_video_get_mask(ctx, &mask) == MOJO8_OK);
+    CHECK(!mask.show_bg && !mask.show_sprites && !mask.clip_bg_left && !mask.clip_sprites_left);
+    CHECK(mojo8_video_get_mask(NULL, &mask) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_mask(ctx, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_status(ctx, &status) == MOJO8_OK);
+    CHECK(!status.sprite_0_hit && !status.sprite_overflow);
+    CHECK(mojo8_video_get_status(NULL, &status) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_get_status(ctx, NULL) == MOJO8_ERR_INVALID_ARG);
+
+    uint8_t before[AUDIO_ONLY_BYTES];
+    CHECK(mojo8_state_save(ctx, before, sizeof(before), NULL) == MOJO8_OK);
+    check_disabled_video_calls(NULL, MOJO8_ERR_INVALID_ARG);
+    check_disabled_video_calls(ctx, MOJO8_ERR_INVALID_CONFIG);
+    CHECK(mojo8_video_render(ctx, NULL, 0U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_set_pattern_tile(ctx, 0U, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_write_pattern_tiles(ctx, 0U, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_set_bg_palette(ctx, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_set_obj_palette(ctx, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_write_nametable_tiles(ctx, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_write_nametable_blocks(ctx, 0U, NULL, 1U) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_set_sprite(ctx, 0U, NULL) == MOJO8_ERR_INVALID_ARG);
+    CHECK(mojo8_video_set_mask(ctx, NULL) == MOJO8_ERR_INVALID_ARG);
+    check_audio_only_bytes(ctx, before);
+    mojo8_destroy(ctx);
+}
+
+static void test_audio_only_state(void) {
+    mojo8_config_t cfg = audio_only_config();
+    mojo8_context_t* ctx = create_context(&cfg);
+    cfg.video = scene_config().video;
+    mojo8_context_t* video = create_scene(&cfg);
+    CHECK(mojo8_video_is_enabled(video));
+    CHECK(mojo8_state_size(video) == STATE_BYTES);
+    CHECK(mojo8_state_size(ctx) == AUDIO_ONLY_BYTES);
+
+    /* Start pulse, triangle, noise and DMC together. Save while DMC is in flight. */
+    start_audio(ctx);
+    start_audio(video);
+    int16_t pcm[2 * STATE_SAMPLES], reference[2 * STATE_SAMPLES];
+    CHECK(mojo8_step_frame(ctx) == MOJO8_OK);
+    CHECK(mojo8_get_frame_count(ctx) == 1U);
+    CHECK(mojo8_audio_render(ctx, pcm, STATE_SAMPLES) == MOJO8_OK);
+    CHECK(mojo8_audio_render(video, reference, STATE_SAMPLES) == MOJO8_OK);
+    CHECK(memcmp(pcm, reference, sizeof(pcm)) == 0);
+    CHECK(mojo8_audio_dmc_is_active(ctx, 0U));
+    uint8_t saved[AUDIO_ONLY_BYTES], full[STATE_BYTES];
+    size_t written = 0U;
+    CHECK(mojo8_state_save(ctx, saved, sizeof(saved), &written) == MOJO8_OK);
+    CHECK(written == sizeof(saved));
+    for (size_t i = 24U; i < 44U; ++i) {
+        CHECK(saved[i] == 0U); /* Video config */
+    }
+    for (size_t i = 76U; i < STATE_PATTERNS; ++i) {
+        CHECK(saved[i] == (i == 92U ? MOJO8_MIRROR_SINGLE : 0U));
+    }
+    CHECK(mojo8_state_save(video, full, sizeof(full), NULL) == MOJO8_OK);
+    CHECK(memcmp(saved + STATE_PATTERNS, full + STATE_AUDIO, STATE_BYTES - STATE_AUDIO) == 0);
+
+    CHECK(mojo8_reset(ctx) == MOJO8_OK);
+    CHECK(mojo8_get_frame_count(ctx) == 0U && !mojo8_video_is_enabled(ctx));
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 0U));
+    CHECK(mojo8_state_load(ctx, saved, sizeof(saved)) == MOJO8_OK);
+    check_audio_only_bytes(ctx, saved);
+    CHECK(mojo8_audio_render(ctx, pcm, STATE_SAMPLES) == MOJO8_OK);
+    CHECK(mojo8_audio_render(video, reference, STATE_SAMPLES) == MOJO8_OK);
+    CHECK(memcmp(pcm, reference, sizeof(pcm)) == 0);
+    CHECK(!mojo8_audio_dmc_is_active(ctx, 0U));
+
+    /* The live audio has advanced past both incoming snapshots. */
+    uint8_t before[AUDIO_ONLY_BYTES];
+    CHECK(mojo8_step_frame(ctx) == MOJO8_OK);
+    CHECK(mojo8_state_save(ctx, before, sizeof(before), NULL) == MOJO8_OK);
+    CHECK(mojo8_state_load(ctx, full, sizeof(full)) == MOJO8_ERR_CONFIG_MISMATCH);
+    check_audio_only_bytes(ctx, before);
+    CHECK(mojo8_state_save(video, full, sizeof(full), NULL) == MOJO8_OK);
+    CHECK(mojo8_state_load(video, saved, sizeof(saved)) == MOJO8_ERR_CONFIG_MISMATCH);
+    state_compare_bytes(video, full);
+
+    /* Mutate every byte of the registers, mask and status independently, including
+     * the high bytes of scroll and signed offsets. Use valid enum and bool values. */
+    for (size_t i = 76U; i < STATE_PATTERNS; ++i) {
+        uint8_t bad[AUDIO_ONLY_BYTES];
+        memcpy(bad, saved, sizeof(bad));
+        bad[i] = 1U; /* Mirroring changes from SINGLE (2) to VERTICAL (1). */
+        state_reseal(bad, sizeof(bad));
+        const mojo8_status_t result = mojo8_state_load(ctx, bad, sizeof(bad));
+        if (result != MOJO8_ERR_INVALID_STATE) {
+            fprintf(stderr, "FAIL: audio-only state byte %zu, got %d\n", i, (int)result);
+            exit(EXIT_FAILURE);
+        }
+        check_audio_only_bytes(ctx, before);
+    }
+    CHECK(mojo8_audio_render(ctx, pcm, STATE_SAMPLES) == MOJO8_OK);
+    CHECK(mojo8_audio_render(video, reference, STATE_SAMPLES) == MOJO8_OK);
+    CHECK(memcmp(pcm, reference, sizeof(pcm)) == 0);
+    mojo8_destroy(video);
+    mojo8_destroy(ctx);
+}
+
 int main(void) {
     test_validation();
     test_lifecycle();
     test_video_configs();
     test_minimal();
     test_vram();
+    test_pattern_tiles();
+    test_pattern_tile_inspection();
+    test_pattern_scanline();
     test_mirroring();
     test_sprite_flips();
     test_tall_sprites();
@@ -3267,6 +3708,12 @@ int main(void) {
     test_inspection_callbacks();
     test_inspection_round_trip();
     test_dmc_status();
+    test_audio_only_config();
+    test_audio_only_allocations();
+    test_audio_only_video();
+    test_audio_only_video_inspection();
+    test_audio_only_status_inspection();
+    test_audio_only_state();
     test_state_replay(MOJO8_SPRITE_MODE_8X8);
     test_state_replay(MOJO8_SPRITE_MODE_8X16);
     test_state_minimal();

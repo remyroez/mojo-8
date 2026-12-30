@@ -484,13 +484,26 @@ static void mojo8_read_video(mojo8_reader_t* r, mojo8_context_t* ctx, bool apply
     v.status.sprite_0_hit = mojo8_get_bool(r);
     v.status.sprite_overflow = mojo8_get_bool(r);
 
-    mojo8_require(r, mojo8_mirroring_check(cfg, v.mirroring) == MOJO8_OK);
-    mojo8_require(
-        r, v.sprite_mode == MOJO8_SPRITE_MODE_8X8 || v.sprite_mode == MOJO8_SPRITE_MODE_8X16
-    );
-    mojo8_require(r, v.backdrop_color < cfg->palette_size);
-    mojo8_require(r, v.bg_pattern_table < cfg->pattern_table_count);
-    mojo8_require(r, v.obj_pattern_table < cfg->pattern_table_count);
+    if (cfg->width == 0U) {
+        /* Audio-only: no setter can change a register, so all still have their reset values. */
+        mojo8_require(r, v.bg_scroll_x == 0U && v.bg_scroll_y == 0U);
+        mojo8_require(r, v.sprite_offset_x == 0 && v.sprite_offset_y == 0);
+        mojo8_require(r, v.mirroring == MOJO8_MIRROR_SINGLE);
+        mojo8_require(r, v.sprite_mode == MOJO8_SPRITE_MODE_8X8);
+        mojo8_require(r, v.backdrop_color == 0U);
+        mojo8_require(r, v.bg_pattern_table == 0U && v.obj_pattern_table == 0U);
+        mojo8_require(r, !v.mask.show_bg && !v.mask.show_sprites);
+        mojo8_require(r, !v.mask.clip_bg_left && !v.mask.clip_sprites_left);
+        mojo8_require(r, !v.status.sprite_0_hit && !v.status.sprite_overflow);
+    } else {
+        mojo8_require(r, mojo8_mirroring_check(cfg, v.mirroring) == MOJO8_OK);
+        mojo8_require(
+            r, v.sprite_mode == MOJO8_SPRITE_MODE_8X8 || v.sprite_mode == MOJO8_SPRITE_MODE_8X16
+        );
+        mojo8_require(r, v.backdrop_color < cfg->palette_size);
+        mojo8_require(r, v.bg_pattern_table < cfg->pattern_table_count);
+        mojo8_require(r, v.obj_pattern_table < cfg->pattern_table_count);
+    }
     if (apply) {
         ctx->video = v;
     }

@@ -117,9 +117,12 @@ typedef struct mojo8_context mojo8_context_t;
  * Tile / nametable / attribute / sprite PPU. See docs/video-spec.md for the full specification.
  *
  * Unless noted otherwise, functions return:
- *   MOJO8_ERR_INVALID_ARG   a required pointer is NULL, an element count does not match the
- *                           configured size, or an enum / flag value is unknown
- *   MOJO8_ERR_OUT_OF_RANGE  an index, coordinate, or stored value exceeds its configured limit
+ *   MOJO8_ERR_INVALID_ARG     a required pointer is NULL, an element count does not match the
+ *                             configured size, or an enum / flag value is unknown
+ *   MOJO8_ERR_INVALID_CONFIG  the context is audio-only (see mojo8_video_config_t); reported by
+ *                             every setter, by every getter that reads VRAM, palettes or sprites,
+ *                             and by mojo8_video_render(), right after the NULL checks
+ *   MOJO8_ERR_OUT_OF_RANGE    an index, coordinate, or stored value exceeds its configured limit
  * A failed call leaves the context unchanged; bulk writes validate every element first.
  */
 
@@ -163,6 +166,9 @@ typedef void (*mojo8_sprite0_hit_cb)(mojo8_context_t* ctx, uint16_t x, uint16_t 
  * Callbacks may call any mojo8_video_* setter or getter. They must not call mojo8_destroy().
  * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_video_render() on the
  * same context fail with MOJO8_ERR_INVALID_ARG.
+ *
+ * If every field is 0 / NULL, the video subsystem is disabled and the context is audio-only: it
+ * allocates no VRAM. A config that only sets some of the required fields is invalid.
  */
 typedef struct mojo8_video_config {
     uint16_t width;
@@ -221,13 +227,23 @@ typedef struct mojo8_video_registers {
     uint8_t obj_pattern_table;
 } mojo8_video_registers_t;
 
+/*
+ * Returns true if the video subsystem is enabled in `ctx`, or false if `ctx` is NULL or
+ * audio-only.
+ */
+MOJO8_API bool mojo8_video_is_enabled(const mojo8_context_t* ctx);
+
+/* Reports the configured screen size, or 0 x 0 if `ctx` is audio-only. */
 MOJO8_API mojo8_status_t mojo8_video_get_size(
     const mojo8_context_t* ctx,
     uint16_t* out_width,
     uint16_t* out_height
 );
 
-/* Reports the dimensions of one nametable. Any output pointer may be NULL to skip it. */
+/*
+ * Reports the dimensions of one nametable, which are all 0 if `ctx` is audio-only. Any output
+ * pointer may be NULL to skip it.
+ */
 MOJO8_API mojo8_status_t mojo8_video_get_nametable_size(
     const mojo8_context_t* ctx,
     uint16_t* out_tile_cols,
@@ -248,6 +264,20 @@ MOJO8_API mojo8_status_t mojo8_video_set_pattern_tile(
     uint16_t tile_index,
     const uint8_t* pixels,
     size_t pixel_count
+);
+
+/*
+ * Writes `tile_count` consecutive tiles starting at `start_tile` in `table_index`.
+ * `pixels` holds `tile_count * tile_width * tile_height` row-major palette-local indices in
+ * `[0, colors_per_palette - 1]`. `pixels` may be NULL only when `tile_count` is 0.
+ * Atomic: validates all pixels before copying; a failed call leaves pattern memory unchanged.
+ */
+MOJO8_API mojo8_status_t mojo8_video_write_pattern_tiles(
+    mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t start_tile,
+    const uint8_t* pixels,
+    size_t tile_count
 );
 
 /* ---- Backdrop and palettes ---- */
@@ -381,9 +411,17 @@ MOJO8_API mojo8_status_t mojo8_video_get_status(
  * values, never allocate, and may be called from the video callbacks, where they see every change
  * made so far in the frame. Element counts must match the configured size exactly, as for the
  * setters. A failed call leaves the output untouched.
+ *
+ * If `ctx` is audio-only, mojo8_video_get_registers() succeeds and reports the reset values. The
+ * other functions in this section have nothing to read and return MOJO8_ERR_INVALID_CONFIG, which
+ * takes precedence over every check except those for NULL pointers.
  */
 
-/* The mask and the status flags have their own getters above. */
+/*
+ * Reads all registers except the mask and the status flags, which have their own getters above.
+ * If `ctx` is audio-only, `mirroring` is MOJO8_MIRROR_SINGLE, `sprite_mode` is
+ * MOJO8_SPRITE_MODE_8X8, and all other fields are 0.
+ */
 MOJO8_API mojo8_status_t mojo8_video_get_registers(
     const mojo8_context_t* ctx,
     mojo8_video_registers_t* out_regs
@@ -1046,7 +1084,13 @@ MOJO8_INTERNAL bool mojo8_size_add(size_t* value, size_t amount);
 MOJO8_INTERNAL void* mojo8_buffer_alloc(const mojo8_allocator_t* allocator, size_t size, bool* ok);
 MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* ptr);
 
-/* Computes VRAM sizes for an otherwise valid config. Returns false if a size overflows size_t. */
+/* Returns true if every field is 0 / NULL, which selects an audio-only context. */
+MOJO8_INTERNAL bool mojo8_video_config_is_disabled(const mojo8_video_config_t* config);
+
+/*
+ * Computes VRAM sizes for an otherwise valid config; all are 0 if video is disabled. Returns false
+ * if a size overflows size_t.
+ */
 MOJO8_INTERNAL bool mojo8_video_compute_layout(
     const mojo8_video_config_t* config,
     mojo8_video_layout_t* out_layout
@@ -1148,6 +1192,43 @@ const char* mojo8_version_string(void) {
     return "0.1.0";
 }
 
+/* Checks the fields of an enabled video config; its VRAM sizes are checked separately. */
+static bool mojo8_video_config_is_valid(const mojo8_video_config_t* v) {
+    if (v->width == 0U || v->height == 0U || v->width > MOJO8_MAX_SCREEN_DIMENSION ||
+        v->height > MOJO8_MAX_SCREEN_DIMENSION) {
+        return false;
+    }
+    if (v->tile_width == 0U || v->tile_height == 0U) {
+        return false;
+    }
+    if ((v->width % v->tile_width) != 0U || (v->height % v->tile_height) != 0U) {
+        return false;
+    }
+    if (v->attribute_cell_width == 0U || v->attribute_cell_height == 0U) {
+        return false;
+    }
+    if (v->palette_size == 0U || v->palette_size > MOJO8_MAX_PALETTE_SIZE) {
+        return false;
+    }
+    if (v->colors_per_palette == 0U || v->colors_per_palette > v->palette_size) {
+        return false;
+    }
+    if (v->bg_palette_count == 0U) {
+        return false;
+    }
+    if (v->pattern_table_count == 0U || v->tiles_per_pattern_table == 0U) {
+        return false;
+    }
+    if (v->nametable_count == 0U || v->nametable_count > MOJO8_MAX_NAMETABLES) {
+        return false;
+    }
+    if (v->max_sprites > 0U &&
+        (v->obj_palette_count == 0U || v->max_sprites_per_scanline == 0U)) {
+        return false;
+    }
+    return true;
+}
+
 mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
     if (config == NULL) {
         return MOJO8_ERR_INVALID_ARG;
@@ -1156,36 +1237,8 @@ mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
     const mojo8_video_config_t* v = &config->video;
     const mojo8_audio_config_t* a = &config->audio;
 
-    if (v->width == 0U || v->height == 0U || v->width > MOJO8_MAX_SCREEN_DIMENSION ||
-        v->height > MOJO8_MAX_SCREEN_DIMENSION) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->tile_width == 0U || v->tile_height == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if ((v->width % v->tile_width) != 0U || (v->height % v->tile_height) != 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->attribute_cell_width == 0U || v->attribute_cell_height == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->palette_size == 0U || v->palette_size > MOJO8_MAX_PALETTE_SIZE) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->colors_per_palette == 0U || v->colors_per_palette > v->palette_size) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->bg_palette_count == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->pattern_table_count == 0U || v->tiles_per_pattern_table == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->nametable_count == 0U || v->nametable_count > MOJO8_MAX_NAMETABLES) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->max_sprites > 0U &&
-        (v->obj_palette_count == 0U || v->max_sprites_per_scanline == 0U)) {
+    /* All fields 0 / NULL selects an audio-only context. Anything else must be a complete config. */
+    if (!mojo8_video_config_is_disabled(v) && !mojo8_video_config_is_valid(v)) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
     mojo8_video_layout_t layout;
@@ -1341,10 +1394,27 @@ static uint16_t mojo8_div_ceil(uint16_t value, uint8_t divisor) {
     return (uint16_t)(((uint32_t)value + divisor - 1U) / divisor);
 }
 
+MOJO8_INTERNAL bool mojo8_video_config_is_disabled(const mojo8_video_config_t* config) {
+    return config->width == 0U && config->height == 0U && config->tile_width == 0U &&
+           config->tile_height == 0U && config->attribute_cell_width == 0U &&
+           config->attribute_cell_height == 0U && config->palette_size == 0U &&
+           config->bg_palette_count == 0U && config->obj_palette_count == 0U &&
+           config->colors_per_palette == 0U && config->pattern_table_count == 0U &&
+           config->tiles_per_pattern_table == 0U && config->nametable_count == 0U &&
+           config->max_sprites == 0U && config->max_sprites_per_scanline == 0U &&
+           config->on_scanline == NULL && config->on_sprite0_hit == NULL &&
+           config->callback_user_data == NULL;
+}
+
 MOJO8_INTERNAL bool mojo8_video_compute_layout(
     const mojo8_video_config_t* config,
     mojo8_video_layout_t* out_layout
 ) {
+    if (mojo8_video_config_is_disabled(config)) {
+        memset(out_layout, 0, sizeof(*out_layout));
+        return true;
+    }
+
     mojo8_video_layout_t l;
     l.tile_cols = (uint16_t)(config->width / config->tile_width);
     l.tile_rows = (uint16_t)(config->height / config->tile_height);
@@ -1422,17 +1492,30 @@ MOJO8_INTERNAL void mojo8_video_free_state(mojo8_context_t* ctx) {
     v->patterns = NULL;
 }
 
+static void mojo8_hide_sprites(mojo8_context_t* ctx) {
+    mojo8_sprite_t hidden;
+    memset(&hidden, 0, sizeof(hidden));
+    hidden.y = MOJO8_SPRITE_HIDDEN_Y;
+    for (uint16_t i = 0; i < ctx->config.video.max_sprites; ++i) {
+        ctx->video.sprites[i] = hidden;
+    }
+}
+
 MOJO8_INTERNAL void mojo8_video_reset_state(mojo8_context_t* ctx) {
     mojo8_video_state_t* v = &ctx->video;
+    const bool enabled = mojo8_video_is_enabled(ctx);
 
-    memset(v->patterns, 0, v->layout.patterns_size);
-    memset(v->tiles, 0, v->layout.tiles_size);
-    memset(v->blocks, 0, v->layout.blocks_size);
-    memset(v->bg_palettes, 0, v->layout.bg_palettes_size);
-    if (v->obj_palettes != NULL) {
-        memset(v->obj_palettes, 0, v->layout.obj_palettes_size);
+    /* An audio-only context has no VRAM; passing its NULL buffers to memset() is undefined. */
+    if (enabled) {
+        memset(v->patterns, 0, v->layout.patterns_size);
+        memset(v->tiles, 0, v->layout.tiles_size);
+        memset(v->blocks, 0, v->layout.blocks_size);
+        memset(v->bg_palettes, 0, v->layout.bg_palettes_size);
+        if (v->obj_palettes != NULL) {
+            memset(v->obj_palettes, 0, v->layout.obj_palettes_size);
+        }
+        mojo8_hide_sprites(ctx);
     }
-    (void)mojo8_video_clear_sprites(ctx);
 
     v->bg_scroll_x = 0U;
     v->bg_scroll_y = 0U;
@@ -1445,12 +1528,17 @@ MOJO8_INTERNAL void mojo8_video_reset_state(mojo8_context_t* ctx) {
     v->bg_pattern_table = 0U;
     v->obj_pattern_table = 0U;
     memset(&v->mask, 0, sizeof(v->mask));
-    v->mask.show_bg = true;
-    v->mask.show_sprites = true;
+    v->mask.show_bg = enabled;
+    v->mask.show_sprites = enabled;
     memset(&v->status, 0, sizeof(v->status));
 }
 
 /* ---- Queries ---- */
+
+bool mojo8_video_is_enabled(const mojo8_context_t* ctx) {
+    /* mojo8_config_validate() accepts a width of 0 only if video is disabled. */
+    return ctx != NULL && ctx->config.video.width != 0U;
+}
 
 mojo8_status_t mojo8_video_get_size(
     const mojo8_context_t* ctx,
@@ -1516,7 +1604,13 @@ mojo8_status_t mojo8_video_set_pattern_tile(
     const uint8_t* pixels,
     size_t pixel_count
 ) {
-    if (ctx == NULL || pixels == NULL || pixel_count != ctx->video.layout.tile_pixels) {
+    if (ctx == NULL || pixels == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (pixel_count != ctx->video.layout.tile_pixels) {
         return MOJO8_ERR_INVALID_ARG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
@@ -1530,11 +1624,44 @@ mojo8_status_t mojo8_video_set_pattern_tile(
     return MOJO8_OK;
 }
 
+mojo8_status_t mojo8_video_write_pattern_tiles(
+    mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t start_tile,
+    const uint8_t* pixels,
+    size_t tile_count
+) {
+    if (ctx == NULL || (pixels == NULL && tile_count > 0U)) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    if (table_index >= cfg->pattern_table_count || start_tile > cfg->tiles_per_pattern_table ||
+        tile_count > (size_t)cfg->tiles_per_pattern_table - start_tile) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    if (tile_count == 0U) {
+        return MOJO8_OK;
+    }
+    /* Cannot overflow: this is at most the size of one pattern table. */
+    const size_t total_pixels = tile_count * ctx->video.layout.tile_pixels;
+    if (!mojo8_all_below(pixels, total_pixels, cfg->colors_per_palette)) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(mojo8_pattern_tile(ctx, table_index, start_tile), pixels, total_pixels);
+    return MOJO8_OK;
+}
+
 /* ---- Backdrop and palettes ---- */
 
 mojo8_status_t mojo8_video_set_backdrop_color(mojo8_context_t* ctx, uint8_t color_index) {
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     if (color_index >= ctx->config.video.palette_size) {
         return MOJO8_ERR_OUT_OF_RANGE;
@@ -1543,6 +1670,7 @@ mojo8_status_t mojo8_video_set_backdrop_color(mojo8_context_t* ctx, uint8_t colo
     return MOJO8_OK;
 }
 
+/* The callers have checked `ctx` and `colors`. */
 static mojo8_status_t mojo8_write_palette(
     const mojo8_video_config_t* cfg,
     uint8_t* palettes,
@@ -1551,7 +1679,7 @@ static mojo8_status_t mojo8_write_palette(
     const uint8_t* colors,
     uint8_t color_count
 ) {
-    if (colors == NULL || color_count != cfg->colors_per_palette) {
+    if (color_count != cfg->colors_per_palette) {
         return MOJO8_ERR_INVALID_ARG;
     }
     if (palette_index >= palette_count ||
@@ -1568,8 +1696,11 @@ mojo8_status_t mojo8_video_set_bg_palette(
     const uint8_t* colors,
     uint8_t color_count
 ) {
-    if (ctx == NULL) {
+    if (ctx == NULL || colors == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
     return mojo8_write_palette(
@@ -1583,8 +1714,11 @@ mojo8_status_t mojo8_video_set_obj_palette(
     const uint8_t* colors,
     uint8_t color_count
 ) {
-    if (ctx == NULL) {
+    if (ctx == NULL || colors == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
     return mojo8_write_palette(
@@ -1597,6 +1731,9 @@ mojo8_status_t mojo8_video_set_obj_palette(
 mojo8_status_t mojo8_video_set_bg_pattern_table(mojo8_context_t* ctx, uint8_t table_index) {
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     if (table_index >= ctx->config.video.pattern_table_count) {
         return MOJO8_ERR_OUT_OF_RANGE;
@@ -1631,6 +1768,9 @@ mojo8_status_t mojo8_video_set_mirroring(mojo8_context_t* ctx, mojo8_mirroring_t
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
     const mojo8_status_t status = mojo8_mirroring_check(&ctx->config.video, mirroring);
     if (status != MOJO8_OK) {
         return status;
@@ -1646,6 +1786,9 @@ mojo8_status_t mojo8_video_set_bg_scroll(
 ) {
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     ctx->video.bg_scroll_x = scroll_x;
     ctx->video.bg_scroll_y = scroll_y;
@@ -1670,6 +1813,9 @@ mojo8_status_t mojo8_video_set_nametable_tile(
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
     const mojo8_video_config_t* cfg = &ctx->config.video;
     const mojo8_video_layout_t* l = &ctx->video.layout;
     if (nametable_index >= cfg->nametable_count || tile_x >= l->tile_cols ||
@@ -1691,6 +1837,9 @@ mojo8_status_t mojo8_video_set_nametable_block(
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
     const mojo8_video_config_t* cfg = &ctx->config.video;
     const mojo8_video_layout_t* l = &ctx->video.layout;
     if (nametable_index >= cfg->nametable_count || block_x >= l->block_cols ||
@@ -1708,7 +1857,13 @@ mojo8_status_t mojo8_video_write_nametable_tiles(
     const uint16_t* tiles,
     size_t tile_count
 ) {
-    if (ctx == NULL || tiles == NULL || tile_count != ctx->video.layout.nametable_tiles) {
+    if (ctx == NULL || tiles == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (tile_count != ctx->video.layout.nametable_tiles) {
         return MOJO8_ERR_INVALID_ARG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
@@ -1730,7 +1885,13 @@ mojo8_status_t mojo8_video_write_nametable_blocks(
     const uint8_t* blocks,
     size_t block_count
 ) {
-    if (ctx == NULL || blocks == NULL || block_count != ctx->video.layout.nametable_blocks) {
+    if (ctx == NULL || blocks == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (block_count != ctx->video.layout.nametable_blocks) {
         return MOJO8_ERR_INVALID_ARG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
@@ -1748,6 +1909,9 @@ mojo8_status_t mojo8_video_set_obj_pattern_table(mojo8_context_t* ctx, uint8_t t
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
     if (table_index >= ctx->config.video.pattern_table_count) {
         return MOJO8_ERR_OUT_OF_RANGE;
     }
@@ -1756,7 +1920,13 @@ mojo8_status_t mojo8_video_set_obj_pattern_table(mojo8_context_t* ctx, uint8_t t
 }
 
 mojo8_status_t mojo8_video_set_sprite_mode(mojo8_context_t* ctx, mojo8_sprite_mode_t mode) {
-    if (ctx == NULL || (mode != MOJO8_SPRITE_MODE_8X8 && mode != MOJO8_SPRITE_MODE_8X16)) {
+    if (ctx == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (mode != MOJO8_SPRITE_MODE_8X8 && mode != MOJO8_SPRITE_MODE_8X16) {
         return MOJO8_ERR_INVALID_ARG;
     }
     ctx->video.sprite_mode = mode;
@@ -1770,6 +1940,9 @@ mojo8_status_t mojo8_video_set_sprite_offset(
 ) {
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     ctx->video.sprite_offset_x = offset_x;
     ctx->video.sprite_offset_y = offset_y;
@@ -1798,6 +1971,9 @@ mojo8_status_t mojo8_video_set_sprite(
     if (ctx == NULL || sprite == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
     const mojo8_status_t status = mojo8_sprite_check(&ctx->config.video, sprite);
     if (status != MOJO8_OK) {
         return status;
@@ -1813,12 +1989,10 @@ mojo8_status_t mojo8_video_clear_sprites(mojo8_context_t* ctx) {
     if (ctx == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
-    mojo8_sprite_t hidden;
-    memset(&hidden, 0, sizeof(hidden));
-    hidden.y = MOJO8_SPRITE_HIDDEN_Y;
-    for (uint16_t i = 0; i < ctx->config.video.max_sprites; ++i) {
-        ctx->video.sprites[i] = hidden;
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
+    mojo8_hide_sprites(ctx);
     return MOJO8_OK;
 }
 
@@ -1827,6 +2001,9 @@ mojo8_status_t mojo8_video_clear_sprites(mojo8_context_t* ctx) {
 mojo8_status_t mojo8_video_set_mask(mojo8_context_t* ctx, const mojo8_video_mask_t* mask) {
     if (ctx == NULL || mask == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     ctx->video.mask = *mask;
     return MOJO8_OK;
@@ -1881,7 +2058,13 @@ mojo8_status_t mojo8_video_get_pattern_tile(
     uint8_t* out_pixels,
     size_t pixel_count
 ) {
-    if (ctx == NULL || out_pixels == NULL || pixel_count != ctx->video.layout.tile_pixels) {
+    if (ctx == NULL || out_pixels == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (pixel_count != ctx->video.layout.tile_pixels) {
         return MOJO8_ERR_INVALID_ARG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
@@ -1892,7 +2075,10 @@ mojo8_status_t mojo8_video_get_pattern_tile(
     return MOJO8_OK;
 }
 
-/* `palettes` may be NULL only when `palette_count` is 0. */
+/*
+ * The callers have checked `ctx` and `out_colors`. `palettes` may be NULL only when `palette_count`
+ * is 0.
+ */
 static mojo8_status_t mojo8_copy_palette(
     const mojo8_video_config_t* cfg,
     const uint8_t* palettes,
@@ -1901,7 +2087,7 @@ static mojo8_status_t mojo8_copy_palette(
     uint8_t* out_colors,
     uint8_t color_count
 ) {
-    if (out_colors == NULL || color_count != cfg->colors_per_palette) {
+    if (color_count != cfg->colors_per_palette) {
         return MOJO8_ERR_INVALID_ARG;
     }
     if (palette_index >= palette_count) {
@@ -1917,8 +2103,11 @@ mojo8_status_t mojo8_video_get_bg_palette(
     uint8_t* out_colors,
     uint8_t color_count
 ) {
-    if (ctx == NULL) {
+    if (ctx == NULL || out_colors == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
     return mojo8_copy_palette(
@@ -1932,8 +2121,11 @@ mojo8_status_t mojo8_video_get_obj_palette(
     uint8_t* out_colors,
     uint8_t color_count
 ) {
-    if (ctx == NULL) {
+    if (ctx == NULL || out_colors == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     const mojo8_video_config_t* cfg = &ctx->config.video;
     return mojo8_copy_palette(
@@ -1950,6 +2142,9 @@ mojo8_status_t mojo8_video_get_nametable_tile(
 ) {
     if (ctx == NULL || out_tile_index == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     const mojo8_video_layout_t* l = &ctx->video.layout;
     if (nametable_index >= ctx->config.video.nametable_count || tile_x >= l->tile_cols ||
@@ -1971,6 +2166,9 @@ mojo8_status_t mojo8_video_get_nametable_block(
     if (ctx == NULL || out_palette_index == NULL) {
         return MOJO8_ERR_INVALID_ARG;
     }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
     const mojo8_video_layout_t* l = &ctx->video.layout;
     if (nametable_index >= ctx->config.video.nametable_count || block_x >= l->block_cols ||
         block_y >= l->block_rows) {
@@ -1987,7 +2185,13 @@ mojo8_status_t mojo8_video_read_nametable_tiles(
     uint16_t* out_tiles,
     size_t tile_count
 ) {
-    if (ctx == NULL || out_tiles == NULL || tile_count != ctx->video.layout.nametable_tiles) {
+    if (ctx == NULL || out_tiles == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (tile_count != ctx->video.layout.nametable_tiles) {
         return MOJO8_ERR_INVALID_ARG;
     }
     if (nametable_index >= ctx->config.video.nametable_count) {
@@ -2005,7 +2209,13 @@ mojo8_status_t mojo8_video_read_nametable_blocks(
     uint8_t* out_blocks,
     size_t block_count
 ) {
-    if (ctx == NULL || out_blocks == NULL || block_count != ctx->video.layout.nametable_blocks) {
+    if (ctx == NULL || out_blocks == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
+    }
+    if (block_count != ctx->video.layout.nametable_blocks) {
         return MOJO8_ERR_INVALID_ARG;
     }
     if (nametable_index >= ctx->config.video.nametable_count) {
@@ -2022,6 +2232,9 @@ mojo8_status_t mojo8_video_get_sprite(
 ) {
     if (ctx == NULL || out_sprite == NULL) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
     if (sprite_index >= ctx->config.video.max_sprites) {
         return MOJO8_ERR_OUT_OF_RANGE;
@@ -2212,6 +2425,9 @@ mojo8_status_t mojo8_video_render(
 ) {
     if (ctx == NULL || out_indices == NULL || ctx->video.rendering) {
         return MOJO8_ERR_INVALID_ARG;
+    }
+    if (!mojo8_video_is_enabled(ctx)) {
+        return MOJO8_ERR_INVALID_CONFIG;
     }
 
     const mojo8_video_config_t* cfg = &ctx->config.video;
@@ -3845,13 +4061,26 @@ static void mojo8_read_video(mojo8_reader_t* r, mojo8_context_t* ctx, bool apply
     v.status.sprite_0_hit = mojo8_get_bool(r);
     v.status.sprite_overflow = mojo8_get_bool(r);
 
-    mojo8_require(r, mojo8_mirroring_check(cfg, v.mirroring) == MOJO8_OK);
-    mojo8_require(
-        r, v.sprite_mode == MOJO8_SPRITE_MODE_8X8 || v.sprite_mode == MOJO8_SPRITE_MODE_8X16
-    );
-    mojo8_require(r, v.backdrop_color < cfg->palette_size);
-    mojo8_require(r, v.bg_pattern_table < cfg->pattern_table_count);
-    mojo8_require(r, v.obj_pattern_table < cfg->pattern_table_count);
+    if (cfg->width == 0U) {
+        /* Audio-only: no setter can change a register, so all still have their reset values. */
+        mojo8_require(r, v.bg_scroll_x == 0U && v.bg_scroll_y == 0U);
+        mojo8_require(r, v.sprite_offset_x == 0 && v.sprite_offset_y == 0);
+        mojo8_require(r, v.mirroring == MOJO8_MIRROR_SINGLE);
+        mojo8_require(r, v.sprite_mode == MOJO8_SPRITE_MODE_8X8);
+        mojo8_require(r, v.backdrop_color == 0U);
+        mojo8_require(r, v.bg_pattern_table == 0U && v.obj_pattern_table == 0U);
+        mojo8_require(r, !v.mask.show_bg && !v.mask.show_sprites);
+        mojo8_require(r, !v.mask.clip_bg_left && !v.mask.clip_sprites_left);
+        mojo8_require(r, !v.status.sprite_0_hit && !v.status.sprite_overflow);
+    } else {
+        mojo8_require(r, mojo8_mirroring_check(cfg, v.mirroring) == MOJO8_OK);
+        mojo8_require(
+            r, v.sprite_mode == MOJO8_SPRITE_MODE_8X8 || v.sprite_mode == MOJO8_SPRITE_MODE_8X16
+        );
+        mojo8_require(r, v.backdrop_color < cfg->palette_size);
+        mojo8_require(r, v.bg_pattern_table < cfg->pattern_table_count);
+        mojo8_require(r, v.obj_pattern_table < cfg->pattern_table_count);
+    }
     if (apply) {
         ctx->video = v;
     }

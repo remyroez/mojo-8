@@ -41,6 +41,7 @@ mojo8_video_get_registers
 mojo8_video_get_size
 mojo8_video_get_sprite
 mojo8_video_get_status
+mojo8_video_is_enabled
 mojo8_video_read_nametable_blocks
 mojo8_video_read_nametable_tiles
 mojo8_video_render
@@ -60,3 +61,4 @@ mojo8_video_set_sprite_mode
 mojo8_video_set_sprite_offset
 mojo8_video_write_nametable_blocks
 mojo8_video_write_nametable_tiles
+mojo8_video_write_pattern_tiles

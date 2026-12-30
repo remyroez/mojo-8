@@ -38,6 +38,29 @@ Terms used below:
 
 Every VRAM size computed from these fields, and the size of the [serialized state](state-spec.md), must also fit in `size_t`.
 
+### 2.1 Audio-Only Contexts
+
+Tools that only need sound, such as trackers and sound previews, can turn the PPU off. Video is disabled if and only if **every** field of `mojo8_video_config_t` is `0` or `NULL`, including the callbacks and `callback_user_data`. A zero-initialized `config.video` is enough:
+
+```c
+mojo8_config_t config = {0}; /* Leaves config.video disabled. */
+config.audio.sample_rate = 48000;
+/* ... the rest of config.audio ... */
+```
+
+If any field is set, all rules in the table above apply. For example, a config whose `width` and `height` are `0` but whose `palette_size` is not is rejected with `MOJO8_ERR_INVALID_CONFIG`, so an incomplete video config never turns into an audio-only context by accident.
+
+The choice is fixed for the lifetime of the context. `mojo8_video_is_enabled()` reports it, and also returns `false` for `NULL`. In an audio-only context:
+
+* `mojo8_create()` allocates no VRAM.
+* `mojo8_video_get_size()` and `mojo8_video_get_nametable_size()` succeed and report `0` for every dimension.
+* `mojo8_video_get_mask()` and `mojo8_video_get_status()` succeed and report `false` for every field.
+* `mojo8_video_get_registers()` succeeds and reports the [reset values](#32-reset-state): `mirroring` is `MOJO8_MIRROR_SINGLE`, `sprite_mode` is `MOJO8_SPRITE_MODE_8X8`, and every other field is `0`.
+* The [inspection functions](#11-inspection) that read VRAM, palettes, or sprites return `MOJO8_ERR_INVALID_CONFIG` and leave their output untouched.
+* `mojo8_video_render()` and every function that changes video state return `MOJO8_ERR_INVALID_CONFIG` and change nothing.
+* Wherever `MOJO8_ERR_INVALID_CONFIG` applies, a `NULL` `ctx` or required pointer is still reported first, as `MOJO8_ERR_INVALID_ARG`; all other argument checks come after.
+* The audio API, `mojo8_reset()`, `mojo8_step_frame()`, and [save states](state-spec.md) work as usual.
+
 ## 3. VRAM
 
 All VRAM belongs to `mojo8_context_t`. `mojo8_create()` allocates it through the configured `mojo8_allocator_t`, and `mojo8_destroy()` frees it. If any allocation fails, `mojo8_create()` frees the earlier ones and returns `MOJO8_ERR_OUT_OF_MEMORY`. Rendering never allocates.
@@ -53,7 +76,20 @@ All VRAM belongs to `mojo8_context_t`. `mojo8_create()` allocates it through the
 
 All tables are row-major. Patterns are stored uncompressed, one byte per pixel, rather than as bitplanes.
 
-### 3.1 Reset State
+### 3.1 Writing Pattern Tables
+
+| Function | Writes |
+| :--- | :--- |
+| `mojo8_video_set_pattern_tile()` | One tile. `pixel_count` must be `tile_width * tile_height`. |
+| `mojo8_video_write_pattern_tiles()` | `tile_count` consecutive tiles of one table, from `start_tile` on. |
+
+Both read row-major local color indices. The bulk function expects `tile_count * tile_width * tile_height` of them, one tile after the other. It validates and copies all tiles in one call, which makes it the better choice for replacing a whole bank of tiles, for example from `on_scanline` in the middle of a frame.
+
+* The tiles must lie within the table: `start_tile + tile_count <= tiles_per_pattern_table`. A write never continues into the next table.
+* A `tile_count` of `0` succeeds and changes nothing. `pixels` may then be `NULL`, and `start_tile` may equal `tiles_per_pattern_table`.
+* The write is atomic. If any pixel is out of range, no tile changes.
+
+### 3.2 Reset State
 
 `mojo8_create()` and `mojo8_reset()` set:
 
@@ -63,6 +99,8 @@ All tables are row-major. Patterns are stored uncompressed, one byte per pixel, 
 * Sprite mode to `8X8`.
 * The mask to both planes shown and no clipping.
 * Both status flags to `false`.
+
+An [audio-only context](#21-audio-only-contexts) has no VRAM or sprites. Its registers get the same values, with mirroring `SINGLE`, except that every mask field is `false`.
 
 ## 4. Background Plane
 
@@ -230,7 +268,7 @@ Debuggers and tools can read back everything the host has written, without keepi
 
 | Function | Reads |
 | :--- | :--- |
-| `mojo8_video_get_registers()` | All registers except the mask (see below) |
+| `mojo8_video_get_registers()` | All registers except the mask and status flags (see below) |
 | `mojo8_video_get_pattern_tile()` | One tile, as `tile_width * tile_height` local color indices |
 | `mojo8_video_get_bg_palette()`, `mojo8_video_get_obj_palette()` | One sub-palette, as `colors_per_palette` master palette indices |
 | `mojo8_video_get_nametable_tile()` | One tile index |
@@ -255,18 +293,20 @@ Debuggers and tools can read back everything the host has written, without keepi
 * Values are returned as stored: entry `0` of a sub-palette is included, sprites do not include the sprite offset, and nametable indices are physical, so mirroring does not apply.
 * Buffer sizes must match the configured element count exactly, as for the matching setters. `mojo8_video_get_nametable_size()` reports the table dimensions.
 * Callbacks may call them during rendering. They then return the current values, including every change made earlier in the frame.
+* In an [audio-only context](#21-audio-only-contexts), `mojo8_video_get_registers()`, `mojo8_video_get_mask()`, and `mojo8_video_get_status()` return `MOJO8_OK` with the reset values. The other eight functions in the first table return `MOJO8_ERR_INVALID_CONFIG`, whatever the indices and element counts; only a `NULL` pointer is reported first, as `MOJO8_ERR_INVALID_ARG`. The two rules below apply only if video is enabled.
 * If `obj_palette_count` is `0`, `mojo8_video_get_obj_palette()` returns `MOJO8_ERR_OUT_OF_RANGE` for every index. This does not depend on `max_sprites`: with `max_sprites == 0` and `obj_palette_count > 0`, OBJ palettes can still be read. BG palette reads are not affected by either field.
 * If `max_sprites` is `0`, `mojo8_video_get_sprite()` returns `MOJO8_ERR_OUT_OF_RANGE` for every index.
 
 ## 12. Error Handling
 
-Every function returns a `mojo8_status_t`. A failed setter changes nothing: bulk writes check every element before storing any. A failed getter leaves its output untouched.
+Every function except `mojo8_video_is_enabled()` returns a `mojo8_status_t`. A failed setter changes nothing: bulk writes check every element before storing any. A failed getter leaves its output untouched.
 
 | Status | Cause |
 | :--- | :--- |
-| `MOJO8_ERR_INVALID_ARG` | `NULL` pointer, wrong element count, unknown enum value or sprite flag, or a reset or nested render during rendering |
+| `MOJO8_ERR_INVALID_ARG` | Required pointer is `NULL` (optional ones are noted with their function), wrong element count, unknown enum value or sprite flag, or a reset or nested render during rendering |
 | `MOJO8_ERR_OUT_OF_RANGE` | Index, coordinate, tile, palette, or color beyond its configured limit; mirroring mode that needs more nametables |
 | `MOJO8_ERR_BUFFER_TOO_SMALL` | `out_stride_bytes < width` |
+| `MOJO8_ERR_INVALID_CONFIG` | A setter, `mojo8_video_render()`, or a getter that reads VRAM, palettes, or sprites was called on an [audio-only context](#21-audio-only-contexts) |
 
 ## 13. Mapping to Real Consoles
 

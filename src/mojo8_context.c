@@ -50,6 +50,43 @@ const char* mojo8_version_string(void) {
     return "0.1.0";
 }
 
+/* Checks the fields of an enabled video config; its VRAM sizes are checked separately. */
+static bool mojo8_video_config_is_valid(const mojo8_video_config_t* v) {
+    if (v->width == 0U || v->height == 0U || v->width > MOJO8_MAX_SCREEN_DIMENSION ||
+        v->height > MOJO8_MAX_SCREEN_DIMENSION) {
+        return false;
+    }
+    if (v->tile_width == 0U || v->tile_height == 0U) {
+        return false;
+    }
+    if ((v->width % v->tile_width) != 0U || (v->height % v->tile_height) != 0U) {
+        return false;
+    }
+    if (v->attribute_cell_width == 0U || v->attribute_cell_height == 0U) {
+        return false;
+    }
+    if (v->palette_size == 0U || v->palette_size > MOJO8_MAX_PALETTE_SIZE) {
+        return false;
+    }
+    if (v->colors_per_palette == 0U || v->colors_per_palette > v->palette_size) {
+        return false;
+    }
+    if (v->bg_palette_count == 0U) {
+        return false;
+    }
+    if (v->pattern_table_count == 0U || v->tiles_per_pattern_table == 0U) {
+        return false;
+    }
+    if (v->nametable_count == 0U || v->nametable_count > MOJO8_MAX_NAMETABLES) {
+        return false;
+    }
+    if (v->max_sprites > 0U &&
+        (v->obj_palette_count == 0U || v->max_sprites_per_scanline == 0U)) {
+        return false;
+    }
+    return true;
+}
+
 mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
     if (config == NULL) {
         return MOJO8_ERR_INVALID_ARG;
@@ -58,36 +95,8 @@ mojo8_status_t mojo8_config_validate(const mojo8_config_t* config) {
     const mojo8_video_config_t* v = &config->video;
     const mojo8_audio_config_t* a = &config->audio;
 
-    if (v->width == 0U || v->height == 0U || v->width > MOJO8_MAX_SCREEN_DIMENSION ||
-        v->height > MOJO8_MAX_SCREEN_DIMENSION) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->tile_width == 0U || v->tile_height == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if ((v->width % v->tile_width) != 0U || (v->height % v->tile_height) != 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->attribute_cell_width == 0U || v->attribute_cell_height == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->palette_size == 0U || v->palette_size > MOJO8_MAX_PALETTE_SIZE) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->colors_per_palette == 0U || v->colors_per_palette > v->palette_size) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->bg_palette_count == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->pattern_table_count == 0U || v->tiles_per_pattern_table == 0U) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->nametable_count == 0U || v->nametable_count > MOJO8_MAX_NAMETABLES) {
-        return MOJO8_ERR_INVALID_CONFIG;
-    }
-    if (v->max_sprites > 0U &&
-        (v->obj_palette_count == 0U || v->max_sprites_per_scanline == 0U)) {
+    /* All fields 0 / NULL selects an audio-only context. Anything else must be a complete config. */
+    if (!mojo8_video_config_is_disabled(v) && !mojo8_video_config_is_valid(v)) {
         return MOJO8_ERR_INVALID_CONFIG;
     }
     mojo8_video_layout_t layout;

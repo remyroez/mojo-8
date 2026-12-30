@@ -126,9 +126,15 @@ A state loads only into a context whose config has the same values in all of the
 | 97 | `bool[4]` | `mask`: `show_bg`, `show_sprites`, `clip_bg_left`, `clip_sprites_left` | |
 | 101 | `bool[2]` | `status`: `sprite_0_hit`, `sprite_overflow` | |
 
+#### Audio-Only Contexts
+
+A context whose [video is disabled](video-spec.md#21-audio-only-contexts) uses the same format. All video fields of the config block are `0`, the VRAM section is empty, and the audio globals follow directly at offset 103. The video registers are still present, but nothing can change them, so each must have its reset value: `mirroring` is `2` (`MOJO8_MIRROR_SINGLE`) and all other bytes at offsets `76..102` are `0`. These rules replace the valid values in the table above.
+
+Because the config must match exactly, a state from an audio-only context never loads into a context with video, or the other way around.
+
 ### 4.4 VRAM
 
-Starts at offset 103. `cols`, `rows`, `block_cols`, and `block_rows` are the nametable dimensions from the [video specification](video-spec.md).
+Starts at offset 103, and is empty for an audio-only context. `cols`, `rows`, `block_cols`, and `block_rows` are the nametable dimensions from the [video specification](video-spec.md).
 
 | Table | Entries | Entry | Valid values |
 | :--- | :--- | :--- | :--- |

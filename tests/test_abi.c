@@ -247,10 +247,13 @@ CHECK_ORDER(mojo8_dmc_status_t, sample_length, bytes_remaining);
     X(mojo8_state_load, mojo8_status_t, (mojo8_context_t*, const void*, size_t))
 
 #define VIDEO_FUNCTIONS(X)                                                                         \
+    X(mojo8_video_is_enabled, bool, (const mojo8_context_t*))                                      \
     X(mojo8_video_get_size, mojo8_status_t, (const mojo8_context_t*, uint16_t*, uint16_t*))        \
     X(mojo8_video_get_nametable_size, mojo8_status_t,                                              \
       (const mojo8_context_t*, uint16_t*, uint16_t*, uint16_t*, uint16_t*))                        \
     X(mojo8_video_set_pattern_tile, mojo8_status_t,                                                \
+      (mojo8_context_t*, uint8_t, uint16_t, const uint8_t*, size_t))                               \
+    X(mojo8_video_write_pattern_tiles, mojo8_status_t,                                             \
       (mojo8_context_t*, uint8_t, uint16_t, const uint8_t*, size_t))                               \
     X(mojo8_video_set_backdrop_color, mojo8_status_t, (mojo8_context_t*, uint8_t))                 \
     X(mojo8_video_set_bg_palette, mojo8_status_t,                                                  \
@@ -347,7 +350,7 @@ int main(void) {
         VIDEO_FUNCTIONS(CHECK_POINTER)
         AUDIO_FUNCTIONS(CHECK_POINTER)
     };
-    _Static_assert(sizeof(table) / sizeof(table[0]) == 62, "public function count changed");
+    _Static_assert(sizeof(table) / sizeof(table[0]) == 64, "public function count changed");
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
         if (!table[i].present) {
             fprintf(stderr, "%s is NULL\n", table[i].name);

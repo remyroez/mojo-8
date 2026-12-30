@@ -11,9 +11,12 @@ extern "C" {
  * Tile / nametable / attribute / sprite PPU. See docs/video-spec.md for the full specification.
  *
  * Unless noted otherwise, functions return:
- *   MOJO8_ERR_INVALID_ARG   a required pointer is NULL, an element count does not match the
- *                           configured size, or an enum / flag value is unknown
- *   MOJO8_ERR_OUT_OF_RANGE  an index, coordinate, or stored value exceeds its configured limit
+ *   MOJO8_ERR_INVALID_ARG     a required pointer is NULL, an element count does not match the
+ *                             configured size, or an enum / flag value is unknown
+ *   MOJO8_ERR_INVALID_CONFIG  the context is audio-only (see mojo8_video_config_t); reported by
+ *                             every setter, by every getter that reads VRAM, palettes or sprites,
+ *                             and by mojo8_video_render(), right after the NULL checks
+ *   MOJO8_ERR_OUT_OF_RANGE    an index, coordinate, or stored value exceeds its configured limit
  * A failed call leaves the context unchanged; bulk writes validate every element first.
  */
 
@@ -57,6 +60,9 @@ typedef void (*mojo8_sprite0_hit_cb)(mojo8_context_t* ctx, uint16_t x, uint16_t 
  * Callbacks may call any mojo8_video_* setter or getter. They must not call mojo8_destroy().
  * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_video_render() on the
  * same context fail with MOJO8_ERR_INVALID_ARG.
+ *
+ * If every field is 0 / NULL, the video subsystem is disabled and the context is audio-only: it
+ * allocates no VRAM. A config that only sets some of the required fields is invalid.
  */
 typedef struct mojo8_video_config {
     uint16_t width;
@@ -115,13 +121,23 @@ typedef struct mojo8_video_registers {
     uint8_t obj_pattern_table;
 } mojo8_video_registers_t;
 
+/*
+ * Returns true if the video subsystem is enabled in `ctx`, or false if `ctx` is NULL or
+ * audio-only.
+ */
+MOJO8_API bool mojo8_video_is_enabled(const mojo8_context_t* ctx);
+
+/* Reports the configured screen size, or 0 x 0 if `ctx` is audio-only. */
 MOJO8_API mojo8_status_t mojo8_video_get_size(
     const mojo8_context_t* ctx,
     uint16_t* out_width,
     uint16_t* out_height
 );
 
-/* Reports the dimensions of one nametable. Any output pointer may be NULL to skip it. */
+/*
+ * Reports the dimensions of one nametable, which are all 0 if `ctx` is audio-only. Any output
+ * pointer may be NULL to skip it.
+ */
 MOJO8_API mojo8_status_t mojo8_video_get_nametable_size(
     const mojo8_context_t* ctx,
     uint16_t* out_tile_cols,
@@ -142,6 +158,20 @@ MOJO8_API mojo8_status_t mojo8_video_set_pattern_tile(
     uint16_t tile_index,
     const uint8_t* pixels,
     size_t pixel_count
+);
+
+/*
+ * Writes `tile_count` consecutive tiles starting at `start_tile` in `table_index`.
+ * `pixels` holds `tile_count * tile_width * tile_height` row-major palette-local indices in
+ * `[0, colors_per_palette - 1]`. `pixels` may be NULL only when `tile_count` is 0.
+ * Atomic: validates all pixels before copying; a failed call leaves pattern memory unchanged.
+ */
+MOJO8_API mojo8_status_t mojo8_video_write_pattern_tiles(
+    mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t start_tile,
+    const uint8_t* pixels,
+    size_t tile_count
 );
 
 /* ---- Backdrop and palettes ---- */
@@ -275,9 +305,17 @@ MOJO8_API mojo8_status_t mojo8_video_get_status(
  * values, never allocate, and may be called from the video callbacks, where they see every change
  * made so far in the frame. Element counts must match the configured size exactly, as for the
  * setters. A failed call leaves the output untouched.
+ *
+ * If `ctx` is audio-only, mojo8_video_get_registers() succeeds and reports the reset values. The
+ * other functions in this section have nothing to read and return MOJO8_ERR_INVALID_CONFIG, which
+ * takes precedence over every check except those for NULL pointers.
  */
 
-/* The mask and the status flags have their own getters above. */
+/*
+ * Reads all registers except the mask and the status flags, which have their own getters above.
+ * If `ctx` is audio-only, `mirroring` is MOJO8_MIRROR_SINGLE, `sprite_mode` is
+ * MOJO8_SPRITE_MODE_8X8, and all other fields are 0.
+ */
 MOJO8_API mojo8_status_t mojo8_video_get_registers(
     const mojo8_context_t* ctx,
     mojo8_video_registers_t* out_regs
