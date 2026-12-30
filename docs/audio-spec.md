@@ -338,9 +338,56 @@ low-pass:   y = (x + x_prev) * K / (1 + K) + pole * y_prev
 * **Empty renders**: `frame_count == 0` succeeds without changing anything, and `out_pcm` may be `NULL`.
 * Rendering is independent of `mojo8_step_frame()` and of the video frame rate.
 
-## 11. Error Handling
+## 11. Inspection
 
-Setters return a `mojo8_status_t` and check every field before storing any, so a failed call changes nothing.
+Debuggers and tools can read the live state of every channel. `mojo8_audio_get_pulse_status()`, `_get_triangle_status()`, `_get_noise_status()`, and `_get_dmc_status()` each fill one status struct. They take a `const` context, never allocate, and do not disturb playback.
+
+The values describe the channel at the current cycle: between render calls, that is the end of the last PCM frame. Inside `on_dmc_finish`, it is the exact cycle at which the sample ended. Changes made by the setters are visible at once.
+
+Levels are the DAC inputs from section 6. They ignore panning and `mojo8_audio_set_muted()`; use `pan` and `mojo8_audio_is_muted()` to find out whether a channel reaches the output.
+
+### 11.1 Pulse and Noise
+
+`mojo8_pulse_status_t` and `mojo8_noise_status_t` share most fields:
+
+| Field | Channel | Value |
+| :--- | :--- | :--- |
+| `enabled`, `pan` | Both | As written |
+| `audible` | Both | `true` if the channel is enabled, not stopped by its length counter, not muted by its period (pulse only), and `volume` is not `0`. It does not flicker with the waveform. |
+| `period_muted` | Pulse | `true` if `timer_period` is below 8 or an enabled sweep has a target above 2047 (section 5.3), even if the channel is disabled |
+| `timer_period` | Both | Current period, including changes made by the sweep unit. For noise, `0` until the first `mojo8_audio_set_noise()` after a reset. |
+| `duty` | Pulse | As written |
+| `mode` | Noise | As written |
+| `volume` | Both | `volume_or_period` with `constant_volume`, otherwise the decay level (section 5.1). Not affected by whether the channel is audible. |
+| `envelope_decay` | Both | Decay level `0..15`, which keeps running with `constant_volume` |
+| `length_remaining` | Both | Length counter in half frames (section 5.2) |
+| `current_level` | Both | Level at the current duty step or LFSR state: `volume` or `0`; always `0` while not `audible` |
+
+### 11.2 Triangle
+
+| Field of `mojo8_triangle_status_t` | Value |
+| :--- | :--- |
+| `enabled`, `timer_period`, `pan` | As written |
+| `running` | `false` while any halt condition of section 6.2 is true |
+| `length_remaining` | Length counter in half frames |
+| `linear_remaining` | Linear counter in quarter frames (section 5.4) |
+| `current_level` | Level at the current sequencer step, which a halted channel holds |
+
+The length and linear counters are reported even if `length_enabled` or `linear_enabled` is `false`, in which case they do not affect the channel.
+
+### 11.3 DMC
+
+| Field of `mojo8_dmc_status_t` | Value |
+| :--- | :--- |
+| `active` | Same as `mojo8_audio_dmc_is_active()` |
+| `loop`, `irq_enabled`, `timer_period`, `sample_offset`, `sample_length` | From the last `mojo8_audio_dmc_start()`, kept after the sample ends; `0` or `false` if none was started since a reset |
+| `pan` | Current panning, including changes by `mojo8_audio_dmc_set_pan()` |
+| `level` | Current 7-bit level, held while inactive |
+| `bytes_remaining` | Bytes that are not completely played, including the current one; `0` while inactive |
+
+## 12. Error Handling
+
+Setters return a `mojo8_status_t` and check every field before storing any, so a failed call changes nothing. A failed status getter leaves its output untouched.
 
 | Status | Cause |
 | :--- | :--- |
@@ -349,7 +396,7 @@ Setters return a `mojo8_status_t` and check every field before storing any, so a
 
 `mojo8_audio_dmc_is_active()` returns `false` and `mojo8_audio_is_muted()` returns `true` for a `NULL` context.
 
-## 12. Mapping to Real Consoles
+## 13. Mapping to Real Consoles
 
 | Feature | NES (2A03) | DMG | Master System (SN76489) |
 | :--- | :--- | :--- | :--- |

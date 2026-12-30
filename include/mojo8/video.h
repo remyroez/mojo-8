@@ -102,6 +102,19 @@ typedef struct mojo8_video_status {
     bool sprite_overflow;
 } mojo8_video_status_t;
 
+/* Snapshot of the PPU registers, as returned by mojo8_video_get_registers(). */
+typedef struct mojo8_video_registers {
+    uint32_t bg_scroll_x; /* As written, before wrapping. */
+    uint32_t bg_scroll_y;
+    int32_t sprite_offset_x;
+    int32_t sprite_offset_y;
+    mojo8_mirroring_t mirroring;
+    mojo8_sprite_mode_t sprite_mode;
+    uint8_t backdrop_color;
+    uint8_t bg_pattern_table;
+    uint8_t obj_pattern_table;
+} mojo8_video_registers_t;
+
 MOJO8_API mojo8_status_t mojo8_video_get_size(
     const mojo8_context_t* ctx,
     uint16_t* out_width,
@@ -238,7 +251,7 @@ MOJO8_API mojo8_status_t mojo8_video_set_sprite(
 /* Zeroes every OAM entry and hides it with `y = MOJO8_SPRITE_HIDDEN_Y`. */
 MOJO8_API mojo8_status_t mojo8_video_clear_sprites(mojo8_context_t* ctx);
 
-/* ---- Mask, status, and rendering ---- */
+/* ---- Mask and status ---- */
 
 MOJO8_API mojo8_status_t mojo8_video_set_mask(
     mojo8_context_t* ctx,
@@ -254,6 +267,87 @@ MOJO8_API mojo8_status_t mojo8_video_get_status(
     const mojo8_context_t* ctx,
     mojo8_video_status_t* out_status
 );
+
+/* ---- Inspection ---- */
+
+/*
+ * Read-only access to registers and VRAM for debuggers and tools. These functions copy the current
+ * values, never allocate, and may be called from the video callbacks, where they see every change
+ * made so far in the frame. Element counts must match the configured size exactly, as for the
+ * setters. A failed call leaves the output untouched.
+ */
+
+/* The mask and the status flags have their own getters above. */
+MOJO8_API mojo8_status_t mojo8_video_get_registers(
+    const mojo8_context_t* ctx,
+    mojo8_video_registers_t* out_regs
+);
+
+/* Reads one tile as `tile_width * tile_height` row-major palette-local color indices. */
+MOJO8_API mojo8_status_t mojo8_video_get_pattern_tile(
+    const mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t tile_index,
+    uint8_t* out_pixels,
+    size_t pixel_count
+);
+
+/* Read one sub-palette of `colors_per_palette` master palette indices, including entry 0. */
+MOJO8_API mojo8_status_t mojo8_video_get_bg_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+);
+
+MOJO8_API mojo8_status_t mojo8_video_get_obj_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+);
+
+/* `nametable_index` is a physical nametable; mirroring does not apply. */
+MOJO8_API mojo8_status_t mojo8_video_get_nametable_tile(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t tile_x,
+    uint16_t tile_y,
+    uint16_t* out_tile_index
+);
+
+/* Reads the BG sub-palette of one attribute cell. */
+MOJO8_API mojo8_status_t mojo8_video_get_nametable_block(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t block_x,
+    uint16_t block_y,
+    uint8_t* out_palette_index
+);
+
+/* Read a whole row-major table; the count must be exactly cols * rows. */
+MOJO8_API mojo8_status_t mojo8_video_read_nametable_tiles(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t* out_tiles,
+    size_t tile_count
+);
+
+MOJO8_API mojo8_status_t mojo8_video_read_nametable_blocks(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint8_t* out_blocks,
+    size_t block_count
+);
+
+/* Reads one OAM entry as it was written, without the sprite plane offset. */
+MOJO8_API mojo8_status_t mojo8_video_get_sprite(
+    const mojo8_context_t* ctx,
+    uint16_t sprite_index,
+    mojo8_sprite_t* out_sprite
+);
+
+/* ---- Rendering ---- */
 
 /*
  * Renders one frame into `out_indices` as master palette indices in `[0, palette_size - 1]`, one

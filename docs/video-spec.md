@@ -224,9 +224,43 @@ for y in 0 .. height - 1:
 
 The output is one master palette index per pixel. `out_stride_bytes` must be at least `width`; the buffer must hold `out_stride_bytes * (height - 1) + width` bytes. Bytes between `width` and the stride are never written.
 
-## 11. Error Handling
+## 11. Inspection
 
-Every function returns a `mojo8_status_t`. A failed setter changes nothing: bulk writes check every element before storing any.
+Debuggers and tools can read back everything the host has written, without keeping shadow copies or parsing save states:
+
+| Function | Reads |
+| :--- | :--- |
+| `mojo8_video_get_registers()` | All registers except the mask (see below) |
+| `mojo8_video_get_pattern_tile()` | One tile, as `tile_width * tile_height` local color indices |
+| `mojo8_video_get_bg_palette()`, `mojo8_video_get_obj_palette()` | One sub-palette, as `colors_per_palette` master palette indices |
+| `mojo8_video_get_nametable_tile()` | One tile index |
+| `mojo8_video_get_nametable_block()` | The BG sub-palette index of one block |
+| `mojo8_video_read_nametable_tiles()` | One whole tile table, as `tile_cols * tile_rows` tile indices |
+| `mojo8_video_read_nametable_blocks()` | One whole block table, as `block_cols * block_rows` sub-palette indices |
+| `mojo8_video_get_sprite()` | One OAM entry |
+| `mojo8_video_get_mask()`, `mojo8_video_get_status()` | The display mask; the sprite 0 hit and overflow flags |
+
+`mojo8_video_registers_t` holds:
+
+| Field | Value |
+| :--- | :--- |
+| `bg_scroll_x`, `bg_scroll_y` | BG scroll as written, before wrapping (section 4.3) |
+| `sprite_offset_x`, `sprite_offset_y` | Sprite plane offset (section 5.2) |
+| `mirroring` | Mirroring mode (section 4.2) |
+| `sprite_mode` | Sprite mode (section 5.3) |
+| `backdrop_color` | Backdrop, as a master palette index (section 6) |
+| `bg_pattern_table`, `obj_pattern_table` | Selected pattern tables |
+
+* All of these functions take a `const` context, copy into memory owned by the caller, and never allocate.
+* Values are returned as stored: entry `0` of a sub-palette is included, sprites do not include the sprite offset, and nametable indices are physical, so mirroring does not apply.
+* Buffer sizes must match the configured element count exactly, as for the matching setters. `mojo8_video_get_nametable_size()` reports the table dimensions.
+* Callbacks may call them during rendering. They then return the current values, including every change made earlier in the frame.
+* If `obj_palette_count` is `0`, `mojo8_video_get_obj_palette()` returns `MOJO8_ERR_OUT_OF_RANGE` for every index. This does not depend on `max_sprites`: with `max_sprites == 0` and `obj_palette_count > 0`, OBJ palettes can still be read. BG palette reads are not affected by either field.
+* If `max_sprites` is `0`, `mojo8_video_get_sprite()` returns `MOJO8_ERR_OUT_OF_RANGE` for every index.
+
+## 12. Error Handling
+
+Every function returns a `mojo8_status_t`. A failed setter changes nothing: bulk writes check every element before storing any. A failed getter leaves its output untouched.
 
 | Status | Cause |
 | :--- | :--- |
@@ -234,7 +268,7 @@ Every function returns a `mojo8_status_t`. A failed setter changes nothing: bulk
 | `MOJO8_ERR_OUT_OF_RANGE` | Index, coordinate, tile, palette, or color beyond its configured limit; mirroring mode that needs more nametables |
 | `MOJO8_ERR_BUFFER_TOO_SMALL` | `out_stride_bytes < width` |
 
-## 12. Mapping to Real Consoles
+## 13. Mapping to Real Consoles
 
 | Feature | NES (2C02) | DMG | Master System |
 | :--- | :--- | :--- | :--- |

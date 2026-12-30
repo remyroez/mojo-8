@@ -678,12 +678,9 @@ static void mojo8_clock_frame_sequencer(mojo8_context_t* ctx) {
     a->frame_step = (uint8_t)((step + 1U) % step_count);
 }
 
-/* ---- Oscillators ---- */
+/* ---- Channel output ---- */
 
-/*
- * Each mojo8_*_run() advances one channel by `cycles` APU cycles, during which its registers do
- * not change, and returns the sum of its output level over those cycles.
- */
+/* Shared by the oscillators and the status getters, so that both always agree. */
 
 static uint8_t mojo8_envelope_volume(
     const mojo8_envelope_state_t* e,
@@ -691,6 +688,37 @@ static uint8_t mojo8_envelope_volume(
 ) {
     return params->constant_volume ? params->volume_or_period : e->decay;
 }
+
+/* The level on high duty steps, or 0 while anything silences the channel. */
+static uint8_t mojo8_pulse_high_level(const mojo8_pulse_channel_t* c) {
+    const mojo8_pulse_params_t* p = &c->params;
+    if (!p->enabled || (p->length_enabled && c->length == 0U) || mojo8_pulse_period_muted(p)) {
+        return 0U;
+    }
+    return mojo8_envelope_volume(&c->envelope, &p->envelope);
+}
+
+static bool mojo8_triangle_is_running(const mojo8_triangle_channel_t* c) {
+    const mojo8_triangle_params_t* p = &c->params;
+    return p->enabled && p->timer_period >= MOJO8_TRIANGLE_MIN_RUNNING_PERIOD &&
+           !(p->length_enabled && c->length == 0U) && !(p->linear_enabled && c->linear == 0U);
+}
+
+/* The level while bit 0 of the LFSR is clear, or 0 while anything silences the channel. */
+static uint8_t mojo8_noise_high_level(const mojo8_noise_channel_t* c) {
+    const mojo8_noise_params_t* p = &c->params;
+    if (!p->enabled || (p->length_enabled && c->length == 0U)) {
+        return 0U;
+    }
+    return mojo8_envelope_volume(&c->envelope, &p->envelope);
+}
+
+/* ---- Oscillators ---- */
+
+/*
+ * Each mojo8_*_run() advances one channel by `cycles` APU cycles, during which its registers do
+ * not change, and returns the sum of its output level over those cycles.
+ */
 
 /* Advances a divider without looking at its output. Returns how often it clocked. */
 static uint32_t mojo8_timer_skip(uint32_t* timer, uint32_t period, uint32_t cycles) {
@@ -710,10 +738,9 @@ static uint32_t mojo8_timer_skip(uint32_t* timer, uint32_t period, uint32_t cycl
 static uint64_t mojo8_pulse_run(mojo8_pulse_channel_t* c, uint32_t cycles) {
     const mojo8_pulse_params_t* p = &c->params;
     const uint32_t period = 2U * (p->timer_period + 1U);
-    const uint8_t volume = mojo8_envelope_volume(&c->envelope, &p->envelope);
+    const uint8_t volume = mojo8_pulse_high_level(c);
 
-    if (!p->enabled || volume == 0U || (p->length_enabled && c->length == 0U) ||
-        mojo8_pulse_period_muted(p)) {
+    if (volume == 0U) {
         c->step = (uint8_t)((c->step + mojo8_timer_skip(&c->timer, period, cycles)) & 7U);
         return 0U;
     }
@@ -739,8 +766,7 @@ static uint64_t mojo8_triangle_run(mojo8_triangle_channel_t* c, uint32_t cycles)
     const mojo8_triangle_params_t* p = &c->params;
 
     /* A halted sequencer holds its phase, and the DAC keeps outputting the current level. */
-    if (!p->enabled || p->timer_period < MOJO8_TRIANGLE_MIN_RUNNING_PERIOD ||
-        (p->length_enabled && c->length == 0U) || (p->linear_enabled && c->linear == 0U)) {
+    if (!mojo8_triangle_is_running(c)) {
         return (uint64_t)mojo8_triangle_table[c->step] * cycles;
     }
 
@@ -767,8 +793,7 @@ static uint64_t mojo8_noise_run(mojo8_noise_channel_t* c, uint32_t cycles) {
     }
 
     /* The LFSR keeps shifting while the channel is silent. */
-    const bool audible = p->enabled && !(p->length_enabled && c->length == 0U);
-    const uint8_t volume = audible ? mojo8_envelope_volume(&c->envelope, &p->envelope) : 0U;
+    const uint8_t volume = mojo8_noise_high_level(c);
     const uint32_t tap = p->mode == MOJO8_NOISE_SHORT ? 6U : 1U;
 
     uint64_t high_cycles = 0U;
@@ -835,6 +860,117 @@ static uint64_t mojo8_dmc_run(mojo8_dmc_channel_t* c, const uint8_t* memory, uin
         }
     }
     return sum + (uint64_t)c->level * cycles;
+}
+
+/* ---- Inspection ---- */
+
+/* The getters clear the whole output first, so that no padding stays uninitialized. */
+
+mojo8_status_t mojo8_audio_get_pulse_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_pulse_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.pulse_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_pulse_channel_t* c = &ctx->audio.pulse[ch];
+    const mojo8_pulse_params_t* p = &c->params;
+    const uint8_t high_level = mojo8_pulse_high_level(c);
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->enabled = p->enabled;
+    out_status->audible = high_level != 0U;
+    out_status->period_muted = mojo8_pulse_period_muted(p);
+    out_status->timer_period = p->timer_period;
+    out_status->duty = p->duty;
+    out_status->pan = p->pan;
+    out_status->volume = mojo8_envelope_volume(&c->envelope, &p->envelope);
+    out_status->envelope_decay = c->envelope.decay;
+    out_status->length_remaining = c->length;
+    out_status->current_level = mojo8_duty_table[p->duty][c->step] != 0U ? high_level : (uint8_t)0U;
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_audio_get_triangle_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_triangle_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.triangle_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_triangle_channel_t* c = &ctx->audio.triangle[ch];
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->enabled = c->params.enabled;
+    out_status->running = mojo8_triangle_is_running(c);
+    out_status->timer_period = c->params.timer_period;
+    out_status->pan = c->params.pan;
+    out_status->length_remaining = c->length;
+    out_status->linear_remaining = c->linear;
+    out_status->current_level = mojo8_triangle_table[c->step];
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_audio_get_noise_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_noise_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.noise_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_noise_channel_t* c = &ctx->audio.noise[ch];
+    const mojo8_noise_params_t* p = &c->params;
+    const uint8_t high_level = mojo8_noise_high_level(c);
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->enabled = p->enabled;
+    out_status->audible = high_level != 0U;
+    out_status->timer_period = p->timer_period;
+    out_status->mode = p->mode;
+    out_status->pan = p->pan;
+    out_status->volume = mojo8_envelope_volume(&c->envelope, &p->envelope);
+    out_status->envelope_decay = c->envelope.decay;
+    out_status->length_remaining = c->length;
+    out_status->current_level = (c->lfsr & 1U) == 0U ? high_level : (uint8_t)0U;
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_audio_get_dmc_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_dmc_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.dmc_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_dmc_channel_t* c = &ctx->audio.dmc[ch];
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->active = c->active;
+    out_status->loop = c->play.loop;
+    out_status->irq_enabled = c->play.irq_enabled;
+    out_status->timer_period = c->play.timer_period;
+    out_status->pan = c->pan; /* mojo8_audio_dmc_set_pan() does not change `play.pan`. */
+    out_status->level = c->level;
+    out_status->sample_offset = c->play.sample_offset;
+    out_status->sample_length = c->play.sample_length;
+    out_status->bytes_remaining = c->active ? c->play.sample_length - c->position : 0U;
+    return MOJO8_OK;
 }
 
 /* ---- Rendering ---- */

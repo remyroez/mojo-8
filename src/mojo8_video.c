@@ -529,6 +529,185 @@ mojo8_status_t mojo8_video_get_status(
     return MOJO8_OK;
 }
 
+/* ---- Inspection ---- */
+
+mojo8_status_t mojo8_video_get_registers(
+    const mojo8_context_t* ctx,
+    mojo8_video_registers_t* out_regs
+) {
+    if (ctx == NULL || out_regs == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_state_t* v = &ctx->video;
+    memset(out_regs, 0, sizeof(*out_regs)); /* Also clears the padding. */
+    out_regs->bg_scroll_x = v->bg_scroll_x;
+    out_regs->bg_scroll_y = v->bg_scroll_y;
+    out_regs->sprite_offset_x = v->sprite_offset_x;
+    out_regs->sprite_offset_y = v->sprite_offset_y;
+    out_regs->mirroring = v->mirroring;
+    out_regs->sprite_mode = v->sprite_mode;
+    out_regs->backdrop_color = v->backdrop_color;
+    out_regs->bg_pattern_table = v->bg_pattern_table;
+    out_regs->obj_pattern_table = v->obj_pattern_table;
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_pattern_tile(
+    const mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t tile_index,
+    uint8_t* out_pixels,
+    size_t pixel_count
+) {
+    if (ctx == NULL || out_pixels == NULL || pixel_count != ctx->video.layout.tile_pixels) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    if (table_index >= cfg->pattern_table_count || tile_index >= cfg->tiles_per_pattern_table) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(out_pixels, mojo8_pattern_tile(ctx, table_index, tile_index), pixel_count);
+    return MOJO8_OK;
+}
+
+/* `palettes` may be NULL only when `palette_count` is 0. */
+static mojo8_status_t mojo8_copy_palette(
+    const mojo8_video_config_t* cfg,
+    const uint8_t* palettes,
+    uint8_t palette_count,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+) {
+    if (out_colors == NULL || color_count != cfg->colors_per_palette) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (palette_index >= palette_count) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(out_colors, palettes + ((size_t)palette_index * color_count), color_count);
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_bg_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+) {
+    if (ctx == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    return mojo8_copy_palette(
+        cfg, ctx->video.bg_palettes, cfg->bg_palette_count, palette_index, out_colors, color_count
+    );
+}
+
+mojo8_status_t mojo8_video_get_obj_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+) {
+    if (ctx == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    return mojo8_copy_palette(
+        cfg, ctx->video.obj_palettes, cfg->obj_palette_count, palette_index, out_colors, color_count
+    );
+}
+
+mojo8_status_t mojo8_video_get_nametable_tile(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t tile_x,
+    uint16_t tile_y,
+    uint16_t* out_tile_index
+) {
+    if (ctx == NULL || out_tile_index == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_layout_t* l = &ctx->video.layout;
+    if (nametable_index >= ctx->config.video.nametable_count || tile_x >= l->tile_cols ||
+        tile_y >= l->tile_rows) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const uint16_t* tiles = mojo8_nametable_tiles(ctx, nametable_index);
+    *out_tile_index = tiles[((size_t)tile_y * l->tile_cols) + tile_x];
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_nametable_block(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t block_x,
+    uint16_t block_y,
+    uint8_t* out_palette_index
+) {
+    if (ctx == NULL || out_palette_index == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_layout_t* l = &ctx->video.layout;
+    if (nametable_index >= ctx->config.video.nametable_count || block_x >= l->block_cols ||
+        block_y >= l->block_rows) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const uint8_t* blocks = mojo8_nametable_blocks(ctx, nametable_index);
+    *out_palette_index = blocks[((size_t)block_y * l->block_cols) + block_x];
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_read_nametable_tiles(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t* out_tiles,
+    size_t tile_count
+) {
+    if (ctx == NULL || out_tiles == NULL || tile_count != ctx->video.layout.nametable_tiles) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (nametable_index >= ctx->config.video.nametable_count) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(
+        out_tiles, mojo8_nametable_tiles(ctx, nametable_index), tile_count * sizeof(*out_tiles)
+    );
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_read_nametable_blocks(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint8_t* out_blocks,
+    size_t block_count
+) {
+    if (ctx == NULL || out_blocks == NULL || block_count != ctx->video.layout.nametable_blocks) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (nametable_index >= ctx->config.video.nametable_count) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(out_blocks, mojo8_nametable_blocks(ctx, nametable_index), block_count);
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_sprite(
+    const mojo8_context_t* ctx,
+    uint16_t sprite_index,
+    mojo8_sprite_t* out_sprite
+) {
+    if (ctx == NULL || out_sprite == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (sprite_index >= ctx->config.video.max_sprites) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    *out_sprite = ctx->video.sprites[sprite_index];
+    return MOJO8_OK;
+}
+
 /* ---- Rendering ---- */
 
 /* One plane's pixels for the current scanline. */

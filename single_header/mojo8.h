@@ -208,6 +208,19 @@ typedef struct mojo8_video_status {
     bool sprite_overflow;
 } mojo8_video_status_t;
 
+/* Snapshot of the PPU registers, as returned by mojo8_video_get_registers(). */
+typedef struct mojo8_video_registers {
+    uint32_t bg_scroll_x; /* As written, before wrapping. */
+    uint32_t bg_scroll_y;
+    int32_t sprite_offset_x;
+    int32_t sprite_offset_y;
+    mojo8_mirroring_t mirroring;
+    mojo8_sprite_mode_t sprite_mode;
+    uint8_t backdrop_color;
+    uint8_t bg_pattern_table;
+    uint8_t obj_pattern_table;
+} mojo8_video_registers_t;
+
 MOJO8_API mojo8_status_t mojo8_video_get_size(
     const mojo8_context_t* ctx,
     uint16_t* out_width,
@@ -344,7 +357,7 @@ MOJO8_API mojo8_status_t mojo8_video_set_sprite(
 /* Zeroes every OAM entry and hides it with `y = MOJO8_SPRITE_HIDDEN_Y`. */
 MOJO8_API mojo8_status_t mojo8_video_clear_sprites(mojo8_context_t* ctx);
 
-/* ---- Mask, status, and rendering ---- */
+/* ---- Mask and status ---- */
 
 MOJO8_API mojo8_status_t mojo8_video_set_mask(
     mojo8_context_t* ctx,
@@ -360,6 +373,87 @@ MOJO8_API mojo8_status_t mojo8_video_get_status(
     const mojo8_context_t* ctx,
     mojo8_video_status_t* out_status
 );
+
+/* ---- Inspection ---- */
+
+/*
+ * Read-only access to registers and VRAM for debuggers and tools. These functions copy the current
+ * values, never allocate, and may be called from the video callbacks, where they see every change
+ * made so far in the frame. Element counts must match the configured size exactly, as for the
+ * setters. A failed call leaves the output untouched.
+ */
+
+/* The mask and the status flags have their own getters above. */
+MOJO8_API mojo8_status_t mojo8_video_get_registers(
+    const mojo8_context_t* ctx,
+    mojo8_video_registers_t* out_regs
+);
+
+/* Reads one tile as `tile_width * tile_height` row-major palette-local color indices. */
+MOJO8_API mojo8_status_t mojo8_video_get_pattern_tile(
+    const mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t tile_index,
+    uint8_t* out_pixels,
+    size_t pixel_count
+);
+
+/* Read one sub-palette of `colors_per_palette` master palette indices, including entry 0. */
+MOJO8_API mojo8_status_t mojo8_video_get_bg_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+);
+
+MOJO8_API mojo8_status_t mojo8_video_get_obj_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+);
+
+/* `nametable_index` is a physical nametable; mirroring does not apply. */
+MOJO8_API mojo8_status_t mojo8_video_get_nametable_tile(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t tile_x,
+    uint16_t tile_y,
+    uint16_t* out_tile_index
+);
+
+/* Reads the BG sub-palette of one attribute cell. */
+MOJO8_API mojo8_status_t mojo8_video_get_nametable_block(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t block_x,
+    uint16_t block_y,
+    uint8_t* out_palette_index
+);
+
+/* Read a whole row-major table; the count must be exactly cols * rows. */
+MOJO8_API mojo8_status_t mojo8_video_read_nametable_tiles(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t* out_tiles,
+    size_t tile_count
+);
+
+MOJO8_API mojo8_status_t mojo8_video_read_nametable_blocks(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint8_t* out_blocks,
+    size_t block_count
+);
+
+/* Reads one OAM entry as it was written, without the sprite plane offset. */
+MOJO8_API mojo8_status_t mojo8_video_get_sprite(
+    const mojo8_context_t* ctx,
+    uint16_t sprite_index,
+    mojo8_sprite_t* out_sprite
+);
+
+/* ---- Rendering ---- */
 
 /*
  * Renders one frame into `out_indices` as master palette indices in `[0, palette_size - 1]`, one
@@ -522,6 +616,59 @@ typedef struct mojo8_dmc_play {
     mojo8_audio_pan_t pan;
 } mojo8_dmc_play_t;
 
+/*
+ * Live channel state, as returned by the mojo8_audio_get_*_status() functions. Levels are DAC
+ * inputs before panning, mixing, and filtering. The length and linear counters are reported even
+ * when the channel ignores them because `length_enabled` or `linear_enabled` is false.
+ */
+
+typedef struct mojo8_pulse_status {
+    bool enabled;
+    bool audible;          /* Producing sound: ignores the duty step, global mute, and pan. */
+    bool period_muted;     /* timer_period < 8 or enabled sweep target > 2047. */
+    uint16_t timer_period; /* Live effective timer period (reflects sweep updates). */
+    mojo8_pulse_duty_t duty;
+    mojo8_audio_pan_t pan;
+    uint8_t volume;           /* Effective volume 0..15 (constant volume or hardware decay). */
+    uint8_t envelope_decay;   /* Live hardware envelope decay level 0..15. */
+    uint8_t length_remaining; /* Remaining length counter (half frames). */
+    uint8_t current_level;    /* Instantaneous DAC output level 0..15 at current duty step. */
+} mojo8_pulse_status_t;
+
+typedef struct mojo8_triangle_status {
+    bool enabled;
+    bool running; /* Sequencer is advancing (not halted by enable/length/linear/period). */
+    uint16_t timer_period;
+    mojo8_audio_pan_t pan;
+    uint8_t length_remaining; /* Remaining length counter (half frames). */
+    uint8_t linear_remaining; /* Remaining linear counter (quarter frames). */
+    uint8_t current_level;    /* Instantaneous DAC output level 0..15 (held while halted). */
+} mojo8_triangle_status_t;
+
+typedef struct mojo8_noise_status {
+    bool enabled;
+    bool audible;          /* Producing sound: ignores the LFSR bit, global mute, and pan. */
+    uint16_t timer_period; /* 0 until first mojo8_audio_set_noise() after reset. */
+    mojo8_noise_mode_t mode;
+    mojo8_audio_pan_t pan;
+    uint8_t volume;           /* Effective volume 0..15. */
+    uint8_t envelope_decay;   /* Live hardware envelope decay level 0..15. */
+    uint8_t length_remaining; /* Remaining length counter (half frames). */
+    uint8_t current_level;    /* Instantaneous DAC output level 0..15 at current LFSR state. */
+} mojo8_noise_status_t;
+
+typedef struct mojo8_dmc_status {
+    bool active;
+    bool loop;
+    bool irq_enabled;
+    uint16_t timer_period; /* 0 until first mojo8_audio_dmc_start() after reset. */
+    mojo8_audio_pan_t pan;
+    uint8_t level; /* Current 7-bit DAC level 0..127. */
+    size_t sample_offset;
+    size_t sample_length;
+    size_t bytes_remaining; /* Remaining sample bytes while active, 0 when inactive. */
+} mojo8_dmc_status_t;
+
 /* ---- Frequency helpers ---- */
 
 /*
@@ -591,6 +738,37 @@ MOJO8_API mojo8_status_t mojo8_audio_dmc_stop(mojo8_context_t* ctx, uint8_t ch);
 
 /* Returns false for a NULL context or an invalid channel. */
 MOJO8_API bool mojo8_audio_dmc_is_active(const mojo8_context_t* ctx, uint8_t ch);
+
+/* ---- Inspection ---- */
+
+/*
+ * Read-only access to the live channel state for debuggers and tools. These functions never
+ * allocate and may be called from `on_dmc_finish`, where they see the state at that exact cycle.
+ * A failed call leaves `out_status` untouched.
+ */
+MOJO8_API mojo8_status_t mojo8_audio_get_pulse_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_pulse_status_t* out_status
+);
+
+MOJO8_API mojo8_status_t mojo8_audio_get_triangle_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_triangle_status_t* out_status
+);
+
+MOJO8_API mojo8_status_t mojo8_audio_get_noise_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_noise_status_t* out_status
+);
+
+MOJO8_API mojo8_status_t mojo8_audio_get_dmc_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_dmc_status_t* out_status
+);
 
 /* ---- Output ---- */
 
@@ -1673,6 +1851,185 @@ mojo8_status_t mojo8_video_get_status(
     return MOJO8_OK;
 }
 
+/* ---- Inspection ---- */
+
+mojo8_status_t mojo8_video_get_registers(
+    const mojo8_context_t* ctx,
+    mojo8_video_registers_t* out_regs
+) {
+    if (ctx == NULL || out_regs == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_state_t* v = &ctx->video;
+    memset(out_regs, 0, sizeof(*out_regs)); /* Also clears the padding. */
+    out_regs->bg_scroll_x = v->bg_scroll_x;
+    out_regs->bg_scroll_y = v->bg_scroll_y;
+    out_regs->sprite_offset_x = v->sprite_offset_x;
+    out_regs->sprite_offset_y = v->sprite_offset_y;
+    out_regs->mirroring = v->mirroring;
+    out_regs->sprite_mode = v->sprite_mode;
+    out_regs->backdrop_color = v->backdrop_color;
+    out_regs->bg_pattern_table = v->bg_pattern_table;
+    out_regs->obj_pattern_table = v->obj_pattern_table;
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_pattern_tile(
+    const mojo8_context_t* ctx,
+    uint8_t table_index,
+    uint16_t tile_index,
+    uint8_t* out_pixels,
+    size_t pixel_count
+) {
+    if (ctx == NULL || out_pixels == NULL || pixel_count != ctx->video.layout.tile_pixels) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    if (table_index >= cfg->pattern_table_count || tile_index >= cfg->tiles_per_pattern_table) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(out_pixels, mojo8_pattern_tile(ctx, table_index, tile_index), pixel_count);
+    return MOJO8_OK;
+}
+
+/* `palettes` may be NULL only when `palette_count` is 0. */
+static mojo8_status_t mojo8_copy_palette(
+    const mojo8_video_config_t* cfg,
+    const uint8_t* palettes,
+    uint8_t palette_count,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+) {
+    if (out_colors == NULL || color_count != cfg->colors_per_palette) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (palette_index >= palette_count) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(out_colors, palettes + ((size_t)palette_index * color_count), color_count);
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_bg_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+) {
+    if (ctx == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    return mojo8_copy_palette(
+        cfg, ctx->video.bg_palettes, cfg->bg_palette_count, palette_index, out_colors, color_count
+    );
+}
+
+mojo8_status_t mojo8_video_get_obj_palette(
+    const mojo8_context_t* ctx,
+    uint8_t palette_index,
+    uint8_t* out_colors,
+    uint8_t color_count
+) {
+    if (ctx == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_config_t* cfg = &ctx->config.video;
+    return mojo8_copy_palette(
+        cfg, ctx->video.obj_palettes, cfg->obj_palette_count, palette_index, out_colors, color_count
+    );
+}
+
+mojo8_status_t mojo8_video_get_nametable_tile(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t tile_x,
+    uint16_t tile_y,
+    uint16_t* out_tile_index
+) {
+    if (ctx == NULL || out_tile_index == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_layout_t* l = &ctx->video.layout;
+    if (nametable_index >= ctx->config.video.nametable_count || tile_x >= l->tile_cols ||
+        tile_y >= l->tile_rows) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const uint16_t* tiles = mojo8_nametable_tiles(ctx, nametable_index);
+    *out_tile_index = tiles[((size_t)tile_y * l->tile_cols) + tile_x];
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_nametable_block(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t block_x,
+    uint16_t block_y,
+    uint8_t* out_palette_index
+) {
+    if (ctx == NULL || out_palette_index == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    const mojo8_video_layout_t* l = &ctx->video.layout;
+    if (nametable_index >= ctx->config.video.nametable_count || block_x >= l->block_cols ||
+        block_y >= l->block_rows) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const uint8_t* blocks = mojo8_nametable_blocks(ctx, nametable_index);
+    *out_palette_index = blocks[((size_t)block_y * l->block_cols) + block_x];
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_read_nametable_tiles(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint16_t* out_tiles,
+    size_t tile_count
+) {
+    if (ctx == NULL || out_tiles == NULL || tile_count != ctx->video.layout.nametable_tiles) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (nametable_index >= ctx->config.video.nametable_count) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(
+        out_tiles, mojo8_nametable_tiles(ctx, nametable_index), tile_count * sizeof(*out_tiles)
+    );
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_read_nametable_blocks(
+    const mojo8_context_t* ctx,
+    uint8_t nametable_index,
+    uint8_t* out_blocks,
+    size_t block_count
+) {
+    if (ctx == NULL || out_blocks == NULL || block_count != ctx->video.layout.nametable_blocks) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (nametable_index >= ctx->config.video.nametable_count) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    memcpy(out_blocks, mojo8_nametable_blocks(ctx, nametable_index), block_count);
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_video_get_sprite(
+    const mojo8_context_t* ctx,
+    uint16_t sprite_index,
+    mojo8_sprite_t* out_sprite
+) {
+    if (ctx == NULL || out_sprite == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (sprite_index >= ctx->config.video.max_sprites) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    *out_sprite = ctx->video.sprites[sprite_index];
+    return MOJO8_OK;
+}
+
 /* ---- Rendering ---- */
 
 /* One plane's pixels for the current scanline. */
@@ -2565,12 +2922,9 @@ static void mojo8_clock_frame_sequencer(mojo8_context_t* ctx) {
     a->frame_step = (uint8_t)((step + 1U) % step_count);
 }
 
-/* ---- Oscillators ---- */
+/* ---- Channel output ---- */
 
-/*
- * Each mojo8_*_run() advances one channel by `cycles` APU cycles, during which its registers do
- * not change, and returns the sum of its output level over those cycles.
- */
+/* Shared by the oscillators and the status getters, so that both always agree. */
 
 static uint8_t mojo8_envelope_volume(
     const mojo8_envelope_state_t* e,
@@ -2578,6 +2932,37 @@ static uint8_t mojo8_envelope_volume(
 ) {
     return params->constant_volume ? params->volume_or_period : e->decay;
 }
+
+/* The level on high duty steps, or 0 while anything silences the channel. */
+static uint8_t mojo8_pulse_high_level(const mojo8_pulse_channel_t* c) {
+    const mojo8_pulse_params_t* p = &c->params;
+    if (!p->enabled || (p->length_enabled && c->length == 0U) || mojo8_pulse_period_muted(p)) {
+        return 0U;
+    }
+    return mojo8_envelope_volume(&c->envelope, &p->envelope);
+}
+
+static bool mojo8_triangle_is_running(const mojo8_triangle_channel_t* c) {
+    const mojo8_triangle_params_t* p = &c->params;
+    return p->enabled && p->timer_period >= MOJO8_TRIANGLE_MIN_RUNNING_PERIOD &&
+           !(p->length_enabled && c->length == 0U) && !(p->linear_enabled && c->linear == 0U);
+}
+
+/* The level while bit 0 of the LFSR is clear, or 0 while anything silences the channel. */
+static uint8_t mojo8_noise_high_level(const mojo8_noise_channel_t* c) {
+    const mojo8_noise_params_t* p = &c->params;
+    if (!p->enabled || (p->length_enabled && c->length == 0U)) {
+        return 0U;
+    }
+    return mojo8_envelope_volume(&c->envelope, &p->envelope);
+}
+
+/* ---- Oscillators ---- */
+
+/*
+ * Each mojo8_*_run() advances one channel by `cycles` APU cycles, during which its registers do
+ * not change, and returns the sum of its output level over those cycles.
+ */
 
 /* Advances a divider without looking at its output. Returns how often it clocked. */
 static uint32_t mojo8_timer_skip(uint32_t* timer, uint32_t period, uint32_t cycles) {
@@ -2597,10 +2982,9 @@ static uint32_t mojo8_timer_skip(uint32_t* timer, uint32_t period, uint32_t cycl
 static uint64_t mojo8_pulse_run(mojo8_pulse_channel_t* c, uint32_t cycles) {
     const mojo8_pulse_params_t* p = &c->params;
     const uint32_t period = 2U * (p->timer_period + 1U);
-    const uint8_t volume = mojo8_envelope_volume(&c->envelope, &p->envelope);
+    const uint8_t volume = mojo8_pulse_high_level(c);
 
-    if (!p->enabled || volume == 0U || (p->length_enabled && c->length == 0U) ||
-        mojo8_pulse_period_muted(p)) {
+    if (volume == 0U) {
         c->step = (uint8_t)((c->step + mojo8_timer_skip(&c->timer, period, cycles)) & 7U);
         return 0U;
     }
@@ -2626,8 +3010,7 @@ static uint64_t mojo8_triangle_run(mojo8_triangle_channel_t* c, uint32_t cycles)
     const mojo8_triangle_params_t* p = &c->params;
 
     /* A halted sequencer holds its phase, and the DAC keeps outputting the current level. */
-    if (!p->enabled || p->timer_period < MOJO8_TRIANGLE_MIN_RUNNING_PERIOD ||
-        (p->length_enabled && c->length == 0U) || (p->linear_enabled && c->linear == 0U)) {
+    if (!mojo8_triangle_is_running(c)) {
         return (uint64_t)mojo8_triangle_table[c->step] * cycles;
     }
 
@@ -2654,8 +3037,7 @@ static uint64_t mojo8_noise_run(mojo8_noise_channel_t* c, uint32_t cycles) {
     }
 
     /* The LFSR keeps shifting while the channel is silent. */
-    const bool audible = p->enabled && !(p->length_enabled && c->length == 0U);
-    const uint8_t volume = audible ? mojo8_envelope_volume(&c->envelope, &p->envelope) : 0U;
+    const uint8_t volume = mojo8_noise_high_level(c);
     const uint32_t tap = p->mode == MOJO8_NOISE_SHORT ? 6U : 1U;
 
     uint64_t high_cycles = 0U;
@@ -2722,6 +3104,117 @@ static uint64_t mojo8_dmc_run(mojo8_dmc_channel_t* c, const uint8_t* memory, uin
         }
     }
     return sum + (uint64_t)c->level * cycles;
+}
+
+/* ---- Inspection ---- */
+
+/* The getters clear the whole output first, so that no padding stays uninitialized. */
+
+mojo8_status_t mojo8_audio_get_pulse_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_pulse_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.pulse_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_pulse_channel_t* c = &ctx->audio.pulse[ch];
+    const mojo8_pulse_params_t* p = &c->params;
+    const uint8_t high_level = mojo8_pulse_high_level(c);
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->enabled = p->enabled;
+    out_status->audible = high_level != 0U;
+    out_status->period_muted = mojo8_pulse_period_muted(p);
+    out_status->timer_period = p->timer_period;
+    out_status->duty = p->duty;
+    out_status->pan = p->pan;
+    out_status->volume = mojo8_envelope_volume(&c->envelope, &p->envelope);
+    out_status->envelope_decay = c->envelope.decay;
+    out_status->length_remaining = c->length;
+    out_status->current_level = mojo8_duty_table[p->duty][c->step] != 0U ? high_level : (uint8_t)0U;
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_audio_get_triangle_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_triangle_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.triangle_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_triangle_channel_t* c = &ctx->audio.triangle[ch];
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->enabled = c->params.enabled;
+    out_status->running = mojo8_triangle_is_running(c);
+    out_status->timer_period = c->params.timer_period;
+    out_status->pan = c->params.pan;
+    out_status->length_remaining = c->length;
+    out_status->linear_remaining = c->linear;
+    out_status->current_level = mojo8_triangle_table[c->step];
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_audio_get_noise_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_noise_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.noise_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_noise_channel_t* c = &ctx->audio.noise[ch];
+    const mojo8_noise_params_t* p = &c->params;
+    const uint8_t high_level = mojo8_noise_high_level(c);
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->enabled = p->enabled;
+    out_status->audible = high_level != 0U;
+    out_status->timer_period = p->timer_period;
+    out_status->mode = p->mode;
+    out_status->pan = p->pan;
+    out_status->volume = mojo8_envelope_volume(&c->envelope, &p->envelope);
+    out_status->envelope_decay = c->envelope.decay;
+    out_status->length_remaining = c->length;
+    out_status->current_level = (c->lfsr & 1U) == 0U ? high_level : (uint8_t)0U;
+    return MOJO8_OK;
+}
+
+mojo8_status_t mojo8_audio_get_dmc_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_dmc_status_t* out_status
+) {
+    if (ctx == NULL || out_status == NULL) {
+        return MOJO8_ERR_INVALID_ARG;
+    }
+    if (ch >= ctx->config.audio.dmc_channels) {
+        return MOJO8_ERR_OUT_OF_RANGE;
+    }
+    const mojo8_dmc_channel_t* c = &ctx->audio.dmc[ch];
+
+    memset(out_status, 0, sizeof(*out_status));
+    out_status->active = c->active;
+    out_status->loop = c->play.loop;
+    out_status->irq_enabled = c->play.irq_enabled;
+    out_status->timer_period = c->play.timer_period;
+    out_status->pan = c->pan; /* mojo8_audio_dmc_set_pan() does not change `play.pan`. */
+    out_status->level = c->level;
+    out_status->sample_offset = c->play.sample_offset;
+    out_status->sample_length = c->play.sample_length;
+    out_status->bytes_remaining = c->active ? c->play.sample_length - c->position : 0U;
+    return MOJO8_OK;
 }
 
 /* ---- Rendering ---- */

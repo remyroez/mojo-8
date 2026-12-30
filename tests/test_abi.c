@@ -181,6 +181,55 @@ CHECK_ORDER(mojo8_dmc_play_t, sample_length, loop);
 CHECK_ORDER(mojo8_dmc_play_t, loop, irq_enabled);
 CHECK_ORDER(mojo8_dmc_play_t, irq_enabled, pan);
 
+_Static_assert(sizeof(mojo8_video_registers_t) > 0, "mojo8_video_registers_t is empty");
+CHECK_ORDER(mojo8_video_registers_t, bg_scroll_x, bg_scroll_y);
+CHECK_ORDER(mojo8_video_registers_t, bg_scroll_y, sprite_offset_x);
+CHECK_ORDER(mojo8_video_registers_t, sprite_offset_x, sprite_offset_y);
+CHECK_ORDER(mojo8_video_registers_t, sprite_offset_y, mirroring);
+CHECK_ORDER(mojo8_video_registers_t, mirroring, sprite_mode);
+CHECK_ORDER(mojo8_video_registers_t, sprite_mode, backdrop_color);
+CHECK_ORDER(mojo8_video_registers_t, backdrop_color, bg_pattern_table);
+CHECK_ORDER(mojo8_video_registers_t, bg_pattern_table, obj_pattern_table);
+
+_Static_assert(sizeof(mojo8_pulse_status_t) > 0, "mojo8_pulse_status_t is empty");
+CHECK_ORDER(mojo8_pulse_status_t, enabled, audible);
+CHECK_ORDER(mojo8_pulse_status_t, audible, period_muted);
+CHECK_ORDER(mojo8_pulse_status_t, period_muted, timer_period);
+CHECK_ORDER(mojo8_pulse_status_t, timer_period, duty);
+CHECK_ORDER(mojo8_pulse_status_t, duty, pan);
+CHECK_ORDER(mojo8_pulse_status_t, pan, volume);
+CHECK_ORDER(mojo8_pulse_status_t, volume, envelope_decay);
+CHECK_ORDER(mojo8_pulse_status_t, envelope_decay, length_remaining);
+CHECK_ORDER(mojo8_pulse_status_t, length_remaining, current_level);
+
+_Static_assert(sizeof(mojo8_triangle_status_t) > 0, "mojo8_triangle_status_t is empty");
+CHECK_ORDER(mojo8_triangle_status_t, enabled, running);
+CHECK_ORDER(mojo8_triangle_status_t, running, timer_period);
+CHECK_ORDER(mojo8_triangle_status_t, timer_period, pan);
+CHECK_ORDER(mojo8_triangle_status_t, pan, length_remaining);
+CHECK_ORDER(mojo8_triangle_status_t, length_remaining, linear_remaining);
+CHECK_ORDER(mojo8_triangle_status_t, linear_remaining, current_level);
+
+_Static_assert(sizeof(mojo8_noise_status_t) > 0, "mojo8_noise_status_t is empty");
+CHECK_ORDER(mojo8_noise_status_t, enabled, audible);
+CHECK_ORDER(mojo8_noise_status_t, audible, timer_period);
+CHECK_ORDER(mojo8_noise_status_t, timer_period, mode);
+CHECK_ORDER(mojo8_noise_status_t, mode, pan);
+CHECK_ORDER(mojo8_noise_status_t, pan, volume);
+CHECK_ORDER(mojo8_noise_status_t, volume, envelope_decay);
+CHECK_ORDER(mojo8_noise_status_t, envelope_decay, length_remaining);
+CHECK_ORDER(mojo8_noise_status_t, length_remaining, current_level);
+
+_Static_assert(sizeof(mojo8_dmc_status_t) > 0, "mojo8_dmc_status_t is empty");
+CHECK_ORDER(mojo8_dmc_status_t, active, loop);
+CHECK_ORDER(mojo8_dmc_status_t, loop, irq_enabled);
+CHECK_ORDER(mojo8_dmc_status_t, irq_enabled, timer_period);
+CHECK_ORDER(mojo8_dmc_status_t, timer_period, pan);
+CHECK_ORDER(mojo8_dmc_status_t, pan, level);
+CHECK_ORDER(mojo8_dmc_status_t, level, sample_offset);
+CHECK_ORDER(mojo8_dmc_status_t, sample_offset, sample_length);
+CHECK_ORDER(mojo8_dmc_status_t, sample_length, bytes_remaining);
+
 /* Expand each signature into a typed pointer and a separate presence check.
  * Automatic storage works with dllimport. Volatile keeps the link references
  * and runtime reads even when the optimizer knows each address is non-null. */
@@ -227,6 +276,24 @@ CHECK_ORDER(mojo8_dmc_play_t, irq_enabled, pan);
     X(mojo8_video_set_mask, mojo8_status_t, (mojo8_context_t*, const mojo8_video_mask_t*))         \
     X(mojo8_video_get_mask, mojo8_status_t, (const mojo8_context_t*, mojo8_video_mask_t*))         \
     X(mojo8_video_get_status, mojo8_status_t, (const mojo8_context_t*, mojo8_video_status_t*))     \
+    X(mojo8_video_get_registers, mojo8_status_t,                                                   \
+      (const mojo8_context_t*, mojo8_video_registers_t*))                                          \
+    X(mojo8_video_get_pattern_tile, mojo8_status_t,                                                \
+      (const mojo8_context_t*, uint8_t, uint16_t, uint8_t*, size_t))                               \
+    X(mojo8_video_get_bg_palette, mojo8_status_t,                                                  \
+      (const mojo8_context_t*, uint8_t, uint8_t*, uint8_t))                                        \
+    X(mojo8_video_get_obj_palette, mojo8_status_t,                                                 \
+      (const mojo8_context_t*, uint8_t, uint8_t*, uint8_t))                                        \
+    X(mojo8_video_get_nametable_tile, mojo8_status_t,                                              \
+      (const mojo8_context_t*, uint8_t, uint16_t, uint16_t, uint16_t*))                            \
+    X(mojo8_video_get_nametable_block, mojo8_status_t,                                             \
+      (const mojo8_context_t*, uint8_t, uint16_t, uint16_t, uint8_t*))                             \
+    X(mojo8_video_read_nametable_tiles, mojo8_status_t,                                            \
+      (const mojo8_context_t*, uint8_t, uint16_t*, size_t))                                        \
+    X(mojo8_video_read_nametable_blocks, mojo8_status_t,                                           \
+      (const mojo8_context_t*, uint8_t, uint8_t*, size_t))                                         \
+    X(mojo8_video_get_sprite, mojo8_status_t,                                                      \
+      (const mojo8_context_t*, uint16_t, mojo8_sprite_t*))                                         \
     X(mojo8_video_render, mojo8_status_t, (mojo8_context_t*, uint8_t*, size_t))
 
 #define AUDIO_FUNCTIONS(X)                                                                         \
@@ -247,6 +314,14 @@ CHECK_ORDER(mojo8_dmc_play_t, irq_enabled, pan);
     X(mojo8_audio_dmc_start, mojo8_status_t, (mojo8_context_t*, uint8_t, const mojo8_dmc_play_t*)) \
     X(mojo8_audio_dmc_stop, mojo8_status_t, (mojo8_context_t*, uint8_t))                           \
     X(mojo8_audio_dmc_is_active, bool, (const mojo8_context_t*, uint8_t))                          \
+    X(mojo8_audio_get_pulse_status, mojo8_status_t,                                                \
+      (const mojo8_context_t*, uint8_t, mojo8_pulse_status_t*))                                    \
+    X(mojo8_audio_get_triangle_status, mojo8_status_t,                                             \
+      (const mojo8_context_t*, uint8_t, mojo8_triangle_status_t*))                                 \
+    X(mojo8_audio_get_noise_status, mojo8_status_t,                                                \
+      (const mojo8_context_t*, uint8_t, mojo8_noise_status_t*))                                    \
+    X(mojo8_audio_get_dmc_status, mojo8_status_t,                                                  \
+      (const mojo8_context_t*, uint8_t, mojo8_dmc_status_t*))                                      \
     X(mojo8_audio_set_muted, mojo8_status_t, (mojo8_context_t*, bool))                             \
     X(mojo8_audio_is_muted, bool, (const mojo8_context_t*))                                        \
     X(mojo8_audio_render, mojo8_status_t, (mojo8_context_t*, int16_t*, size_t))
@@ -272,7 +347,7 @@ int main(void) {
         VIDEO_FUNCTIONS(CHECK_POINTER)
         AUDIO_FUNCTIONS(CHECK_POINTER)
     };
-    _Static_assert(sizeof(table) / sizeof(table[0]) == 49, "public function count changed");
+    _Static_assert(sizeof(table) / sizeof(table[0]) == 62, "public function count changed");
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
         if (!table[i].present) {
             fprintf(stderr, "%s is NULL\n", table[i].name);

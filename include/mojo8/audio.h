@@ -153,6 +153,59 @@ typedef struct mojo8_dmc_play {
     mojo8_audio_pan_t pan;
 } mojo8_dmc_play_t;
 
+/*
+ * Live channel state, as returned by the mojo8_audio_get_*_status() functions. Levels are DAC
+ * inputs before panning, mixing, and filtering. The length and linear counters are reported even
+ * when the channel ignores them because `length_enabled` or `linear_enabled` is false.
+ */
+
+typedef struct mojo8_pulse_status {
+    bool enabled;
+    bool audible;          /* Producing sound: ignores the duty step, global mute, and pan. */
+    bool period_muted;     /* timer_period < 8 or enabled sweep target > 2047. */
+    uint16_t timer_period; /* Live effective timer period (reflects sweep updates). */
+    mojo8_pulse_duty_t duty;
+    mojo8_audio_pan_t pan;
+    uint8_t volume;           /* Effective volume 0..15 (constant volume or hardware decay). */
+    uint8_t envelope_decay;   /* Live hardware envelope decay level 0..15. */
+    uint8_t length_remaining; /* Remaining length counter (half frames). */
+    uint8_t current_level;    /* Instantaneous DAC output level 0..15 at current duty step. */
+} mojo8_pulse_status_t;
+
+typedef struct mojo8_triangle_status {
+    bool enabled;
+    bool running; /* Sequencer is advancing (not halted by enable/length/linear/period). */
+    uint16_t timer_period;
+    mojo8_audio_pan_t pan;
+    uint8_t length_remaining; /* Remaining length counter (half frames). */
+    uint8_t linear_remaining; /* Remaining linear counter (quarter frames). */
+    uint8_t current_level;    /* Instantaneous DAC output level 0..15 (held while halted). */
+} mojo8_triangle_status_t;
+
+typedef struct mojo8_noise_status {
+    bool enabled;
+    bool audible;          /* Producing sound: ignores the LFSR bit, global mute, and pan. */
+    uint16_t timer_period; /* 0 until first mojo8_audio_set_noise() after reset. */
+    mojo8_noise_mode_t mode;
+    mojo8_audio_pan_t pan;
+    uint8_t volume;           /* Effective volume 0..15. */
+    uint8_t envelope_decay;   /* Live hardware envelope decay level 0..15. */
+    uint8_t length_remaining; /* Remaining length counter (half frames). */
+    uint8_t current_level;    /* Instantaneous DAC output level 0..15 at current LFSR state. */
+} mojo8_noise_status_t;
+
+typedef struct mojo8_dmc_status {
+    bool active;
+    bool loop;
+    bool irq_enabled;
+    uint16_t timer_period; /* 0 until first mojo8_audio_dmc_start() after reset. */
+    mojo8_audio_pan_t pan;
+    uint8_t level; /* Current 7-bit DAC level 0..127. */
+    size_t sample_offset;
+    size_t sample_length;
+    size_t bytes_remaining; /* Remaining sample bytes while active, 0 when inactive. */
+} mojo8_dmc_status_t;
+
 /* ---- Frequency helpers ---- */
 
 /*
@@ -222,6 +275,37 @@ MOJO8_API mojo8_status_t mojo8_audio_dmc_stop(mojo8_context_t* ctx, uint8_t ch);
 
 /* Returns false for a NULL context or an invalid channel. */
 MOJO8_API bool mojo8_audio_dmc_is_active(const mojo8_context_t* ctx, uint8_t ch);
+
+/* ---- Inspection ---- */
+
+/*
+ * Read-only access to the live channel state for debuggers and tools. These functions never
+ * allocate and may be called from `on_dmc_finish`, where they see the state at that exact cycle.
+ * A failed call leaves `out_status` untouched.
+ */
+MOJO8_API mojo8_status_t mojo8_audio_get_pulse_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_pulse_status_t* out_status
+);
+
+MOJO8_API mojo8_status_t mojo8_audio_get_triangle_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_triangle_status_t* out_status
+);
+
+MOJO8_API mojo8_status_t mojo8_audio_get_noise_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_noise_status_t* out_status
+);
+
+MOJO8_API mojo8_status_t mojo8_audio_get_dmc_status(
+    const mojo8_context_t* ctx,
+    uint8_t ch,
+    mojo8_dmc_status_t* out_status
+);
 
 /* ---- Output ---- */
 
