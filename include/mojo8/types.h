@@ -11,7 +11,7 @@ extern "C" {
 
 #define MOJO8_VERSION_MAJOR 0
 #define MOJO8_VERSION_MINOR 1
-#define MOJO8_VERSION_PATCH 0
+#define MOJO8_VERSION_PATCH 1
 
 /*
  * Linkage of the public functions. Define MOJO8_STATIC to compile the implementation into a single

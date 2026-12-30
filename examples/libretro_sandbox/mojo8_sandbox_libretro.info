@@ -6,7 +6,7 @@ corename = "MOJO-8 Sandbox"
 categories = "Demo"
 license = "zlib"
 permissions = ""
-display_version = "0.1.0"
+display_version = "0.1.1"
 
 # Hardware Information
 manufacturer = "N/A"

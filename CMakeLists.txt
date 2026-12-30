@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
   mojo8
-  VERSION 0.1.0
+  VERSION 0.1.1
   DESCRIPTION "Hardware-constrained 8-bit video and audio library for fantasy consoles"
   LANGUAGES C
 )

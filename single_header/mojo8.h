@@ -1,5 +1,5 @@
 /*
- * MOJO-8 0.1.0 - hardware-constrained 8-bit video and audio library (single-header build)
+ * MOJO-8 0.1.1 - hardware-constrained 8-bit video and audio library (single-header build)
  *
  * GENERATED FILE - DO NOT EDIT DIRECTLY. Created by scripts/amalgamate.py from include/mojo8/ and
  * src/ of https://github.com/remyroez/mojo-8. The documents under docs/ that the comments mention
@@ -56,7 +56,7 @@ extern "C" {
 
 #define MOJO8_VERSION_MAJOR 0
 #define MOJO8_VERSION_MINOR 1
-#define MOJO8_VERSION_PATCH 0
+#define MOJO8_VERSION_PATCH 1
 
 /*
  * Linkage of the public functions. Define MOJO8_STATIC to compile the implementation into a single
@@ -1189,7 +1189,7 @@ MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* 
 }
 
 const char* mojo8_version_string(void) {
-    return "0.1.0";
+    return "0.1.1";
 }
 
 /* Checks the fields of an enabled video config; its VRAM sizes are checked separately. */
