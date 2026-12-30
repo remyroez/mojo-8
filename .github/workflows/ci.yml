@@ -52,17 +52,27 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.compiler == 'gcc'
         run: python3 scripts/amalgamate.py --check
 
+      - name: Check the public headers against the ABI manifest
+        if: matrix.os == 'ubuntu-latest' && matrix.compiler == 'gcc'
+        run: python3 scripts/check_abi.py
+
       # The only step of this job that needs a C++ compiler; it does not build the core library.
-      - name: Compile the single header as C11 and C++
+      - name: Compile the single header as C11 and C++ and check its exports
         if: matrix.os == 'ubuntu-latest' && matrix.compiler == 'gcc'
         run: |
           flags=(-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -Isingle_header)
+          object="$RUNNER_TEMP/mojo8.o"
           compile() {
             echo "$*"
             printf '#define MOJO8_IMPLEMENTATION\n#include "mojo8.h"\n' |
-              "$@" "${flags[@]}" -c - -o /dev/null
+              "$@" "${flags[@]}" -c - -o "$object"
+            python3 scripts/check_abi.py --object "$object" "${expect[@]}"
           }
           for linkage in -UMOJO8_STATIC -DMOJO8_STATIC; do
+            expect=()
+            if [ "$linkage" = "-DMOJO8_STATIC" ]; then
+              expect=(--expect-empty)
+            fi
             compile gcc -x c -std=c11 -Wstrict-prototypes "$linkage"
             for std in 11 17 20; do
               compile g++ -x c++ "-std=c++$std" "$linkage"
@@ -113,6 +123,15 @@ jobs:
             ctest --test-dir "build/shared-$shared" -C Debug --output-on-failure --no-tests=error
             echo "::endgroup::"
           done
+
+      # The glob also covers the versioned names, such as libmojo8.so.0.1.
+      - name: Check the exports of the shared library
+        if: runner.os != 'Windows'
+        run: python3 scripts/check_abi.py --library build/shared-ON/libmojo8.*
+
+      - name: Check the exports of the DLL
+        if: runner.os == 'Windows'
+        run: python scripts/check_abi.py --library build/shared-ON/Debug/mojo8.dll
 
       # Single-config builds must use the same build type as --config, or the install is incomplete.
       - name: Consume from downstream CMake projects (static and shared)

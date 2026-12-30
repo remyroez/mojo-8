@@ -35,6 +35,10 @@ mojo8_add_test(test_mojo8 mojo8_core_tests test_mojo8.c)
 target_link_libraries(test_mojo8 PRIVATE mojo8::mojo8)
 mojo8_copy_runtime_dll(test_mojo8)
 
+mojo8_add_test(test_mojo8_abi mojo8_abi_tests test_abi.c)
+target_link_libraries(test_mojo8_abi PRIVATE mojo8::mojo8)
+mojo8_copy_runtime_dll(test_mojo8_abi)
+
 mojo8_add_test(test_mojo8_single_header mojo8_single_header_tests test_single_header_impl.c test_mojo8.c)
 target_compile_definitions(test_mojo8_single_header PRIVATE MOJO8_USE_SINGLE_HEADER)
 target_include_directories(test_mojo8_single_header PRIVATE ${CMAKE_SOURCE_DIR}/single_header)

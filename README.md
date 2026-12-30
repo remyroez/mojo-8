@@ -24,7 +24,9 @@ mojo-8/
 ├── include/mojo8/          # Public C11 headers (<mojo8/mojo8.h>)
 ├── src/                    # Pure C11 core library implementation
 ├── single_header/mojo8.h   # Generated single-header distribution (do not edit)
+├── abi/symbols.txt         # Every function that the shared library exports
 ├── scripts/amalgamate.py   # Generates single_header/mojo8.h from include/ and src/
+├── scripts/check_abi.py    # Checks headers and built libraries against abi/symbols.txt
 ├── examples/
 │   ├── common/             # Shared by the hosts: presets, master palettes, demo scene, demo song
 │   ├── sdl3_sandbox/       # C++20 + SDL3 host sample (native and web)

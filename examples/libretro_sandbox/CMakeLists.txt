@@ -18,8 +18,8 @@ set_target_properties(
     OUTPUT_NAME "mojo8_sandbox_libretro"
 )
 
-# Hidden visibility covers main.cpp only. The static mojo8 library and C++ standard library
-# templates keep default visibility, so the linker limits the exports to the libretro API.
+# Hidden visibility covers main.cpp and the mojo8 library, but C++ standard library templates keep
+# default visibility, so the linker limits the exports to the libretro API.
 # On Windows, RETRO_API (dllexport) already does.
 if(APPLE)
   target_link_options(mojo8_sandbox_libretro PRIVATE "LINKER:-exported_symbol,_retro_*")

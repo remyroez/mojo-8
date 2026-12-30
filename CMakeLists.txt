@@ -48,15 +48,23 @@ add_library(
 )
 add_library(mojo8::mojo8 ALIAS mojo8)
 
+# Before 1.0 every minor version may break the ABI, as SameMinorVersion below also states.
+if(PROJECT_VERSION_MAJOR EQUAL 0)
+  set(_mojo8_soversion ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+else()
+  set(_mojo8_soversion ${PROJECT_VERSION_MAJOR})
+endif()
+
 target_compile_features(mojo8 PUBLIC c_std_11)
 set_target_properties(
   mojo8
   PROPERTIES
     VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION_MAJOR}
+    SOVERSION ${_mojo8_soversion}
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
+    C_VISIBILITY_PRESET hidden # Shared libraries export only MOJO8_API functions.
     POSITION_INDEPENDENT_CODE ON # Lets hosts link the static library into a shared one.
 )
 

@@ -1,2 +1,4 @@
 # scripts/amalgamate.py --check compares this file byte for byte.
 single_header/mojo8.h text eol=lf linguist-generated
+# scripts/check_abi.py requires LF line endings.
+abi/symbols.txt text eol=lf
