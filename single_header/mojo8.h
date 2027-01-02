@@ -103,6 +103,10 @@ typedef enum mojo8_status {
 typedef void* (*mojo8_alloc_fn)(size_t size, void* user_data);
 typedef void (*mojo8_free_fn)(void* ptr, void* user_data);
 
+/*
+ * Supply both callbacks or neither. Like malloc, `alloc` must return storage aligned for
+ * max_align_t or NULL on failure. MOJO-8 releases each allocation with the matching `free`.
+ */
 typedef struct mojo8_allocator {
     mojo8_alloc_fn alloc;
     mojo8_free_fn free;
@@ -166,6 +170,10 @@ typedef void (*mojo8_sprite0_hit_cb)(mojo8_context_t* ctx, uint16_t x, uint16_t 
  * Callbacks may call any mojo8_video_* setter or getter. They must not call mojo8_destroy().
  * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_video_render() on the
  * same context fail with MOJO8_ERR_INVALID_ARG.
+ *
+ * Both callbacks must return normally. Escaping via a C++ exception or longjmp skips clearing
+ * the rendering flag and may leave the context unusable. Record errors or destruction requests
+ * in the host and handle them after mojo8_video_render() returns.
  *
  * If every field is 0 / NULL, the video subsystem is disabled and the context is audio-only: it
  * allocates no VRAM. A config that only sets some of the required fields is invalid.
@@ -564,6 +572,10 @@ typedef enum mojo8_noise_mode {
  * The callback may call any other mojo8_audio_* function. It must not call mojo8_destroy().
  * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_audio_render() on the
  * same context fail with MOJO8_ERR_INVALID_ARG.
+ *
+ * The callback must return normally. Escaping via a C++ exception or longjmp skips clearing
+ * the rendering flag and may leave the context unusable. Record errors or destruction requests
+ * in the host and handle them after mojo8_audio_render() returns.
  */
 typedef void (*mojo8_dmc_finish_cb)(mojo8_context_t* ctx, uint8_t channel_index, void* user_data);
 
@@ -837,6 +849,11 @@ typedef struct mojo8_config {
 
 MOJO8_API const char* mojo8_version_string(void);
 
+/*
+ * Validation checks the config and size calculations. Success does not guarantee that the host
+ * has enough memory or can render in real time. For untrusted content, set limits on screen and
+ * tile dimensions, total tile count, DMC RAM, APU clock and channel counts before mojo8_create().
+ */
 MOJO8_API mojo8_status_t mojo8_config_validate(const mojo8_config_t* config);
 
 MOJO8_API mojo8_status_t mojo8_create(
@@ -844,15 +861,25 @@ MOJO8_API mojo8_status_t mojo8_create(
     mojo8_context_t** out_ctx
 );
 
+/* Never call from a render callback. Wait until the render call has returned. */
 MOJO8_API void mojo8_destroy(mojo8_context_t* ctx);
 
 /* Restores the power-on state. Returns MOJO8_ERR_INVALID_ARG when called from a render callback. */
 MOJO8_API mojo8_status_t mojo8_reset(mojo8_context_t* ctx);
 
+/*
+ * Only increments `frame_count` by one. The host calls mojo8_video_render() to draw a frame
+ * and mojo8_audio_render() to advance the audio clock and produce PCM.
+ */
 MOJO8_API mojo8_status_t mojo8_step_frame(mojo8_context_t* ctx);
 
+/*
+ * Returns the context's config, valid until mojo8_destroy(), or NULL if `ctx` is NULL.
+ * Do not modify or free it. The host retains ownership of all callback user data.
+ */
 MOJO8_API const mojo8_config_t* mojo8_get_config(const mojo8_context_t* ctx);
 
+/* Returns the frame counter, or 0 if `ctx` is NULL. */
 MOJO8_API uint64_t mojo8_get_frame_count(const mojo8_context_t* ctx);
 
 /* ---- State serialization. See docs/state-spec.md for the format and all validation rules. ---- */
@@ -1188,8 +1215,13 @@ MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* 
     }
 }
 
+#define MOJO8_VERSION_STR_IMPL(value) #value
+#define MOJO8_VERSION_STR(value) MOJO8_VERSION_STR_IMPL(value)
+
 const char* mojo8_version_string(void) {
-    return "0.1.1";
+    return MOJO8_VERSION_STR(MOJO8_VERSION_MAJOR) "."
+           MOJO8_VERSION_STR(MOJO8_VERSION_MINOR) "."
+           MOJO8_VERSION_STR(MOJO8_VERSION_PATCH);
 }
 
 /* Checks the fields of an enabled video config; its VRAM sizes are checked separately. */
@@ -4413,6 +4445,10 @@ mojo8_status_t mojo8_state_load(
     }
 
     const uint8_t* payload = bytes + MOJO8_STATE_HEADER_SIZE + MOJO8_STATE_CONFIG_SIZE;
+    /*
+     * For atomicity, validation must depend only on the unchanged input, the config and constants
+     * derived from it. The apply pass must have no new failure conditions once writes begin.
+     */
     if (!mojo8_read_payload(payload, ctx, false)) {
         return MOJO8_ERR_INVALID_STATE;
     }
@@ -4429,6 +4465,8 @@ mojo8_status_t mojo8_state_load(
 #undef MOJO8_MAX_OUTPUT
 #undef MOJO8_COEFF_SHIFT
 #undef MOJO8_FILTER_SCALE
+#undef MOJO8_VERSION_STR_IMPL
+#undef MOJO8_VERSION_STR
 #undef MOJO8_SPRITE_FLAGS_ALL
 #undef MOJO8_PULSE_MIN_AUDIBLE_PERIOD
 #undef MOJO8_TRIANGLE_MIN_RUNNING_PERIOD

@@ -39,9 +39,13 @@ Terms used below:
 
 The combined size of all audio allocations, and the size of the [serialized state](state-spec.md), must also fit in `size_t`.
 
+When loading untrusted content, limit DMC RAM, the APU clock and channel counts to the host's memory and CPU budgets before calling `mojo8_create()`. A successful `mojo8_config_validate()` does not guarantee enough memory or real-time rendering. If video is enabled, apply [video limits](video-spec.md#2-configuration) as well.
+
 ### 2.1 Memory
 
 `mojo8_create()` allocates one array per channel type and the DMC sample RAM through the configured `mojo8_allocator_t`; anything with a size of 0 is skipped. `mojo8_destroy()` frees them. If any allocation fails, `mojo8_create()` frees the earlier ones and returns `MOJO8_ERR_OUT_OF_MEMORY`. Rendering never allocates.
+
+For video-only use, zero-initialize `config.audio`, then set `sample_rate` and `clock_hz` to `8000` and `output_channels` to `1`. With all four channel counts and `dmc_memory_bytes` at zero, no audio buffers are allocated and the host can skip `mojo8_audio_render()`.
 
 ### 2.2 Reset State
 
@@ -252,7 +256,8 @@ When a non-looping sample started with `irq_enabled` applies its last bit, the A
 
 * Callbacks may call any other `mojo8_audio_*` function. Channel changes apply from the next cycle. `mojo8_audio_set_muted()` applies from the next PCM frame, so the frame in progress is still written as it was.
 * During `mojo8_audio_render()`, calling `mojo8_reset()`, `mojo8_state_save()`, `mojo8_state_load()`, or a nested `mojo8_audio_render()` on the same context returns `MOJO8_ERR_INVALID_ARG` and changes nothing.
-* `mojo8_destroy()` must not be called from a callback. It returns no status, so the APU cannot reject the call.
+* The callback must return normally. A C++ exception or `longjmp` that escapes the callback skips the step that clears the APU's rendering flag. The context may then be unusable.
+* Never call `mojo8_destroy()` from the callback. Record any error or request to destroy the context in host data and handle it after `mojo8_audio_render()` returns.
 * `mojo8_audio_dmc_stop()` never raises the callback. If several samples end on the same cycle, stopping or restarting one from an earlier callback cancels its pending call.
 
 ## 7. Frequency Helpers

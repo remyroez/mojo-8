@@ -38,6 +38,8 @@ Terms used below:
 
 Every VRAM size computed from these fields, and the size of the [serialized state](state-spec.md), must also fit in `size_t`.
 
+When loading untrusted content, limit screen and tile dimensions, the total number of tiles across all pattern tables, and sprite counts to the host's memory and CPU budgets before calling `mojo8_create()`. A successful `mojo8_config_validate()` does not guarantee enough memory or real-time rendering. Apply [audio limits](audio-spec.md#2-configuration) as well.
+
 ### 2.1 Audio-Only Contexts
 
 Tools that only need sound, such as trackers and sound previews, can turn the PPU off. Video is disabled if and only if **every** field of `mojo8_video_config_t` is `0` or `NULL`, including the callbacks and `callback_user_data`. A zero-initialized `config.video` is enough:
@@ -254,7 +256,8 @@ for y in 0 .. height - 1:
 * Changes made by callbacks persist after the frame. A split-screen effect must restore its first setting, typically at `y == 0`.
 * Callbacks may call any `mojo8_video_*` setter or getter.
 * During `mojo8_video_render()`, calling `mojo8_reset()`, `mojo8_state_save()`, `mojo8_state_load()`, or a nested `mojo8_video_render()` on the same context returns `MOJO8_ERR_INVALID_ARG` and changes nothing.
-* `mojo8_destroy()` must not be called from a callback. It returns no status, so the PPU cannot reject the call.
+* Both callbacks must return normally. A C++ exception or `longjmp` that escapes a callback skips the step that clears the PPU's rendering flag. The context may then be unusable.
+* Never call `mojo8_destroy()` from a callback. Record any error or request to destroy the context in host data and handle it after `mojo8_video_render()` returns.
 * The status flags stay readable through `mojo8_video_get_status()` until the next render or reset.
 * `mojo8_video_render()` does not advance the frame counter; that is the job of `mojo8_step_frame()`.
 

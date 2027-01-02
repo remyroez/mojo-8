@@ -58,6 +58,10 @@ typedef enum mojo8_status {
 typedef void* (*mojo8_alloc_fn)(size_t size, void* user_data);
 typedef void (*mojo8_free_fn)(void* ptr, void* user_data);
 
+/*
+ * Supply both callbacks or neither. Like malloc, `alloc` must return storage aligned for
+ * max_align_t or NULL on failure. MOJO-8 releases each allocation with the matching `free`.
+ */
 typedef struct mojo8_allocator {
     mojo8_alloc_fn alloc;
     mojo8_free_fn free;

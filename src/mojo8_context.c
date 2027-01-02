@@ -46,8 +46,13 @@ MOJO8_INTERNAL void mojo8_buffer_free(const mojo8_allocator_t* allocator, void* 
     }
 }
 
+#define MOJO8_VERSION_STR_IMPL(value) #value
+#define MOJO8_VERSION_STR(value) MOJO8_VERSION_STR_IMPL(value)
+
 const char* mojo8_version_string(void) {
-    return "0.1.1";
+    return MOJO8_VERSION_STR(MOJO8_VERSION_MAJOR) "."
+           MOJO8_VERSION_STR(MOJO8_VERSION_MINOR) "."
+           MOJO8_VERSION_STR(MOJO8_VERSION_PATCH);
 }
 
 /* Checks the fields of an enabled video config; its VRAM sizes are checked separately. */

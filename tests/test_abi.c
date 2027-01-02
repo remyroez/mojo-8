@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Static_assert(MOJO8_VERSION_MAJOR == MOJO8_CMAKE_VERSION_MAJOR, "CMake major version mismatch");
+_Static_assert(MOJO8_VERSION_MINOR == MOJO8_CMAKE_VERSION_MINOR, "CMake minor version mismatch");
+_Static_assert(MOJO8_VERSION_PATCH == MOJO8_CMAKE_VERSION_PATCH, "CMake patch version mismatch");
+
 /* Keep these expectations independent of the library implementation. */
 #define CHECK_VALUE(name, value) _Static_assert((name) == (value), #name " changed")
 

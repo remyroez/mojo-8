@@ -2,12 +2,27 @@
 
 [![CI](https://github.com/remyroez/mojo-8/actions/workflows/ci.yml/badge.svg)](https://github.com/remyroez/mojo-8/actions/workflows/ci.yml)
 
+[日本語](README.ja.md)
+
 **MOJO-8** is a dependency-free **C11** video and audio library designed to power hardware-accurate 8-bit fantasy consoles.
 
 > **Core Concept — "Emulator as Game Engine":**
 > Instead of forcing game developers onto a real 8-bit CPU assembly/SDK toolchain (which limits language choice and ergonomics) *or* ignoring authentic retro hardware limits altogether, MOJO-8 faithfully models 8-bit **video (PPU/VDP)** and **audio (APU/PSG)** constraints behind a clean, portable C API.
 
+The MOJO-8 core is the PPU and APU only. Input, game logic, assets, windows, and audio devices belong to the host program. It is for developers who want to embed authentic retro constraints in their own process; it is not a complete game engine or a ready-to-play fantasy console.
+
 **[▶ Live Demo](https://remyroez.github.io/mojo-8/)**: the SDL3 sandbox running in your browser through WebAssembly.
+
+The same demo scene on the three [sample presets](examples/sdl3_sandbox/README.md#preset-specifications), at the same frame:
+
+| Console-8 | Handheld-8 | Master-8 |
+| :---: | :---: | :---: |
+| ![Side-scrolling scene with a robot, a ghost, and green pipes under a blue gradient sky](docs/images/preset-console8.png) | ![The same scene on a smaller screen in four olive-green shades](docs/images/preset-handheld8.png) | ![The same scene in more saturated colors under a darker sky](docs/images/preset-master8.png) |
+| 256 × 240, four 4-color BG palettes | 160 × 144, four shades | 256 × 192, one 16-color BG palette |
+
+## Built with MOJO-8
+
+* **[FES (Fantasy Entertainment System)](https://github.com/remyroez/fes)**: an NES-inspired fantasy console by the author of MOJO-8, with built-in editors and a three-stage side-scrolling game. It uses MOJO-8 unmodified for all video and audio, and adds the parts that MOJO-8 leaves to the host. **[▶ Play it in your browser](https://remyroez.github.io/fes/)**.
 
 ## Design Goals
 
@@ -28,12 +43,14 @@ mojo-8/
 ├── scripts/amalgamate.py   # Generates single_header/mojo8.h from include/ and src/
 ├── scripts/check_abi.py    # Checks headers and built libraries against abi/symbols.txt
 ├── examples/
+│   ├── getting_started/    # Pure C11 program that docs/getting-started.md explains
 │   ├── common/             # Shared by the hosts: presets, master palettes, demo scene, demo song
 │   ├── sdl3_sandbox/       # C++20 + SDL3 host sample (native and web)
 │   └── libretro_sandbox/   # C++20 libretro core sample for RetroArch
 ├── tests/                  # Pure C11 unit tests (CTest)
 │   └── consumer/           # Standalone downstream project that checks the packaging
 ├── cmake/                  # Templates for the installed CMake package and mojo8.pc
+├── docs/getting-started.md # Guide: a tile, a sprite, scrolling, and sound
 ├── docs/architecture.md    # Hardware constraint architecture & roadmap
 ├── docs/video-spec.md      # Video PPU specification
 ├── docs/audio-spec.md      # Audio APU specification
@@ -41,6 +58,8 @@ mojo-8/
 ├── flake.nix               # Nix packages, overlay, and dev shell
 └── CMakePresets.json       # debug / release / sanitize build presets
 ```
+
+New to MOJO-8? Start with the [minimal example](#minimal-example), then follow the [getting started guide](docs/getting-started.md).
 
 ## Quick Start
 
@@ -127,7 +146,7 @@ include(FetchContent)
 FetchContent_Declare(
   mojo8
   GIT_REPOSITORY https://github.com/remyroez/mojo-8.git
-  GIT_TAG main # Pin a commit hash for reproducible builds.
+  GIT_TAG v0.1.1 # Replace with the latest release tag.
 )
 FetchContent_MakeAvailable(mojo8)
 
@@ -200,7 +219,7 @@ The flake provides `packages.${system}.default` (static), `packages.${system}.mo
 
 ### Minimal Example
 
-One frame of video and audio in C11. With the single header, include `"mojo8.h"` as shown above instead.
+One frame of video and audio in C11. With the single header, include `"mojo8.h"` as shown above instead. In C++, store the pulse parameters in a local variable and pass its address, because C++ does not allow taking the address of a compound literal; the designated initializers need C++20.
 
 ```c
 #include <mojo8/mojo8.h>
@@ -250,6 +269,15 @@ int main(void) {
 }
 ```
 
+### Next Steps
+
+* [`docs/getting-started.md`](docs/getting-started.md) builds on this example with a tile, a sprite, scrolling, and sound that stays in sync. Its complete program is [`examples/getting_started/main.c`](examples/getting_started/main.c).
+* [`tests/consumer/main.c`](tests/consumer/main.c) is another short C11 program. It also saves a state and replays from it.
+* The [video](docs/video-spec.md), [audio](docs/audio-spec.md), and [state](docs/state-spec.md) specifications define the exact behavior.
+
 ## License
 
 Licensed under the [zlib License](LICENSE).
+
+[`examples/libretro_sandbox/libretro.h`](examples/libretro_sandbox/libretro.h) comes from libretro-common and is under the MIT license, whose full text is at the top of that file.
+It is not part of the core library or of the single header, `single_header/mojo8.h`.

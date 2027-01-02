@@ -17,6 +17,11 @@ typedef struct mojo8_config {
 
 MOJO8_API const char* mojo8_version_string(void);
 
+/*
+ * Validation checks the config and size calculations. Success does not guarantee that the host
+ * has enough memory or can render in real time. For untrusted content, set limits on screen and
+ * tile dimensions, total tile count, DMC RAM, APU clock and channel counts before mojo8_create().
+ */
 MOJO8_API mojo8_status_t mojo8_config_validate(const mojo8_config_t* config);
 
 MOJO8_API mojo8_status_t mojo8_create(
@@ -24,15 +29,25 @@ MOJO8_API mojo8_status_t mojo8_create(
     mojo8_context_t** out_ctx
 );
 
+/* Never call from a render callback. Wait until the render call has returned. */
 MOJO8_API void mojo8_destroy(mojo8_context_t* ctx);
 
 /* Restores the power-on state. Returns MOJO8_ERR_INVALID_ARG when called from a render callback. */
 MOJO8_API mojo8_status_t mojo8_reset(mojo8_context_t* ctx);
 
+/*
+ * Only increments `frame_count` by one. The host calls mojo8_video_render() to draw a frame
+ * and mojo8_audio_render() to advance the audio clock and produce PCM.
+ */
 MOJO8_API mojo8_status_t mojo8_step_frame(mojo8_context_t* ctx);
 
+/*
+ * Returns the context's config, valid until mojo8_destroy(), or NULL if `ctx` is NULL.
+ * Do not modify or free it. The host retains ownership of all callback user data.
+ */
 MOJO8_API const mojo8_config_t* mojo8_get_config(const mojo8_context_t* ctx);
 
+/* Returns the frame counter, or 0 if `ctx` is NULL. */
 MOJO8_API uint64_t mojo8_get_frame_count(const mojo8_context_t* ctx);
 
 /* ---- State serialization. See docs/state-spec.md for the format and all validation rules. ---- */

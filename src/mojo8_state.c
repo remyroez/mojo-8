@@ -836,6 +836,10 @@ mojo8_status_t mojo8_state_load(
     }
 
     const uint8_t* payload = bytes + MOJO8_STATE_HEADER_SIZE + MOJO8_STATE_CONFIG_SIZE;
+    /*
+     * For atomicity, validation must depend only on the unchanged input, the config and constants
+     * derived from it. The apply pass must have no new failure conditions once writes begin.
+     */
     if (!mojo8_read_payload(payload, ctx, false)) {
         return MOJO8_ERR_INVALID_STATE;
     }

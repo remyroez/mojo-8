@@ -63,6 +63,10 @@ typedef enum mojo8_noise_mode {
  * The callback may call any other mojo8_audio_* function. It must not call mojo8_destroy().
  * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_audio_render() on the
  * same context fail with MOJO8_ERR_INVALID_ARG.
+ *
+ * The callback must return normally. Escaping via a C++ exception or longjmp skips clearing
+ * the rendering flag and may leave the context unusable. Record errors or destruction requests
+ * in the host and handle them after mojo8_audio_render() returns.
  */
 typedef void (*mojo8_dmc_finish_cb)(mojo8_context_t* ctx, uint8_t channel_index, void* user_data);
 

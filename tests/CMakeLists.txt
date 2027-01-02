@@ -36,6 +36,13 @@ target_link_libraries(test_mojo8 PRIVATE mojo8::mojo8)
 mojo8_copy_runtime_dll(test_mojo8)
 
 mojo8_add_test(test_mojo8_abi mojo8_abi_tests test_abi.c)
+target_compile_definitions(
+  test_mojo8_abi
+  PRIVATE
+    MOJO8_CMAKE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    MOJO8_CMAKE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    MOJO8_CMAKE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 target_link_libraries(test_mojo8_abi PRIVATE mojo8::mojo8)
 mojo8_copy_runtime_dll(test_mojo8_abi)
 
@@ -45,3 +52,13 @@ target_include_directories(test_mojo8_single_header PRIVATE ${CMAKE_SOURCE_DIR}/
 
 mojo8_add_test(test_mojo8_single_header_static mojo8_single_header_static_tests test_single_header_static.c)
 target_include_directories(test_mojo8_single_header_static PRIVATE ${CMAKE_SOURCE_DIR}/single_header)
+
+if(EXISTS "${PROJECT_SOURCE_DIR}/examples/getting_started/main.c")
+  mojo8_add_test(
+    test_getting_started
+    mojo8_getting_started_example
+    ${PROJECT_SOURCE_DIR}/examples/getting_started/main.c
+  )
+  target_link_libraries(test_getting_started PRIVATE mojo8::mojo8)
+  mojo8_copy_runtime_dll(test_getting_started)
+endif()

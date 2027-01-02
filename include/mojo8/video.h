@@ -61,6 +61,10 @@ typedef void (*mojo8_sprite0_hit_cb)(mojo8_context_t* ctx, uint16_t x, uint16_t 
  * mojo8_reset(), mojo8_state_save(), mojo8_state_load(), and a nested mojo8_video_render() on the
  * same context fail with MOJO8_ERR_INVALID_ARG.
  *
+ * Both callbacks must return normally. Escaping via a C++ exception or longjmp skips clearing
+ * the rendering flag and may leave the context unusable. Record errors or destruction requests
+ * in the host and handle them after mojo8_video_render() returns.
+ *
  * If every field is 0 / NULL, the video subsystem is disabled and the context is audio-only: it
  * allocates no VRAM. A config that only sets some of the required fields is invalid.
  */
